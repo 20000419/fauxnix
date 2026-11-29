@@ -487,10 +487,20 @@ describe('parser', () => {
     expect(prefix).toContain('fx-arrpackget');
   });
 
-  it('rejects heredocs with a helpful message', () => {
-    expect(() => parse('cat <<EOF')).toThrow(FauxnixParseError);
-    expect(() => parse('cat <<EOF')).toThrow(/heredoc/);
-    expect(() => parse('cat <<EOF')).toThrow(/instead/);
+  it('parses heredocs: bodies attach as redirects (see heredoc suites for behavior)', () => {
+    // heredocs are implemented; the old loud rejection is gone
+    expect(() => parse('cat <<EOF')).not.toThrow();
+    const list = parse("cat << 'EOF'\nbody\nEOF");
+    const seg = list.segments[0];
+    if (seg.pipeline.kind !== undefined && seg.pipeline.kind !== 'Pipeline') throw new Error('expected pipeline');
+    expect(seg.pipeline.commands[0].redirects[0]).toMatchObject({
+      op: '<<',
+      target: 'EOF',
+      heredocBody: 'body\n',
+      heredocQuoted: true,
+    });
+    // fd-numbered heredocs still fail loud
+    expect(() => parse('cat 2<< EOF\nx\nEOF')).toThrow(/fd-numbered heredoc/);
   });
 
   it('rejects functions/background with an alternative (U-3); while/until/case are implemented', () => {

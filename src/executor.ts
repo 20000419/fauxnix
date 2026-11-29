@@ -782,6 +782,9 @@ async function runPlans(
         },
       });
     for (const r of plan.redirects) {
+      // Heredocs are translator-owned (the body is piped into stage zero);
+      // the delimiter is not a file to open.
+      if (r.op === '<<') continue;
       if (r.op === '2>&1' || r.op === '1>&2') {
         ({ stdout: prepStdout, stderr: prepStderr } = applyRedirectDest(
           r.op,

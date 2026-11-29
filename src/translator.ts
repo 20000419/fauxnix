@@ -14,7 +14,7 @@ import {
   isUnquotedLiteral,
   wordToString,
 } from './ast.js';
-import { parseCommand } from './parser.js';
+import { parseCommand, tokenize } from './parser.js';
 import { PipelineCtx, lookup, psStr } from './registry.js';
 import { PYTHON3_WINDOWS_HINT, SH_SCRIPT_WINDOWS_HINT } from './errors.js';
 
@@ -1436,7 +1436,7 @@ export function translatePipelineBody(p: {
   const bodies: string[] = [];
   for (let i = 0; i < p.commands.length; i++) {
     const c = p.commands[i];
-    const hasStdin = i > 0 || c.redirects.some((r) => r.op === '<');
+    const hasStdin = i > 0 || c.redirects.some((r) => r.op === '<' || r.op === '<<');
     const position: PipelineCtx['position'] =
       i === 0 ? 'first' : i === p.commands.length - 1 ? 'last' : 'middle';
     if (c.kind === 'If') bodies.push(translateIf(c, translation));
@@ -1522,6 +1522,57 @@ export interface SegmentPlan {
   stdinRedirects: Redirect[];
 }
 
+/**
+ * One unquoted heredoc body line as a PS string expression. The line is
+ * re-parsed as the interior of a double-quoted word (sentinel-shielding any
+ * embedded `"`), which is exactly bash's heredoc expansion context: $var,
+ * ${...}, $(cmd) expand; whitespace and quotes are literal; no word
+ * splitting. Shapes we cannot reproduce exactly fail loud instead.
+ */
+function heredocLineExpr(line: string): string {
+  // Backticks always mean command substitution in an unquoted heredoc body,
+  // with or without $ — reject before the literal fast path can swallow them.
+  if (line.includes('`')) {
+    throw new FauxnixParseError(
+      'fauxnix: backticks in an expanding heredoc body are not supported; quote the delimiter (<<\'EOF\') for literal text',
+    );
+  }
+  if (!line.includes('$')) return psStr(line);
+  if (line.includes('<<')) {
+    throw new FauxnixParseError(
+      "fauxnix: '<<' inside an expanding heredoc body is not supported; quote the delimiter (<<'EOF') so the body stays literal",
+    );
+  }
+  if (/\\[$`\\]/.test(line)) {
+    throw new FauxnixParseError(
+      'fauxnix: backslash escapes in an expanding heredoc body are not supported; quote the delimiter (<<\'EOF\') for literal text',
+    );
+  }
+  const SENT = '\x01';
+  const shielded = line.replace(/"/g, SENT);
+  const toks = tokenize('"' + shielded + '"');
+  const word = toks.find((t) => t.type === 'WORD' && t.parts && t.parts.length);
+  // tokenize('"..."') yields ONE DoubleQuoted part whose .parts are the
+  // interior — that interior is the heredoc line's expansion context.
+  const raw = word && word.parts ? word.parts : [];
+  const parts = raw.flatMap((p) => (p.kind === 'DoubleQuoted' ? p.parts : [p]));
+  const restored = parts.map((p) =>
+    p.kind === 'Text' ? { ...p, text: p.text.split(SENT).join('"') } : p,
+  );
+  return exprOfWord(restored);
+}
+
+/** The whole heredoc body as one PS string expression (newlines joined in). */
+function heredocBodyExpr(red: Redirect): string {
+  const raw = red.heredocBody ?? '';
+  if (raw === '') return "''";
+  const trailingNl = raw.endsWith('\n');
+  const lines = (trailingNl ? raw.slice(0, -1) : raw).split('\n');
+  const exprs = lines.map((l) => (red.heredocQuoted ? psStr(l) : heredocLineExpr(l)));
+  const NL = ' + [string][char]10 + ';
+  return exprs.join(NL) + (trailingNl ? ' + [string][char]10' : '');
+}
+
 export function translateCommandList(
   list: CommandList,
   translation: TranslationContext = EXECUTE_TRANSLATION,
@@ -1535,6 +1586,14 @@ export function translateCommandList(
     const stdinRedirects = cmds.length
       ? cmds[0].redirects.filter((r) => r.op === '<')
       : [];
+    const heredocRedirects = cmds.length
+      ? cmds[0].redirects.filter((r) => r.op === '<<')
+      : [];
+    if (heredocRedirects.length && stdinRedirects.length) {
+      throw new FauxnixParseError(
+        'fauxnix: combining < file with a heredoc is not supported; use one stdin source',
+      );
+    }
     const { defs, call } = translatePipelineBody(seg.pipeline, translation);
     let body = defs ? defs + '\n' + call : call;
     // First-stage `< file` feeds stage zero via FAUXNIX_STDIN_FILE.
@@ -1550,6 +1609,14 @@ export function translateCommandList(
         ' } else { ' +
         call +
         ' }';
+    }
+    // Heredoc: the body is piped into stage zero as one string object, so
+    // byte-exact consumers (cat/md5sum) see the raw text while line-based
+    // consumers reconstruct lines from it — identical to the `<` feed.
+    if (heredocRedirects.length) {
+      const heredoc = heredocRedirects[heredocRedirects.length - 1]!;
+      const pipeCall = call.startsWith('(& {') ? call.slice(1, -1) : call;
+      body = (defs ? defs + '\n' : '') + '(' + heredocBodyExpr(heredoc) + ') | ' + pipeCall;
     }
     plans.push({
       op: seg.op,

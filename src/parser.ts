@@ -24,6 +24,17 @@ import {
 /* ------------------------------------------------------------------ */
 
 type TokType = 'WORD' | 'OP' | 'EOF';
+/** A heredoc attached to its `<<` token; the body is filled when the tokenizer reaches the newline ending the command line. */
+interface HeredocPending {
+  tag: string;
+  /** `<<-`: strip leading tabs from body lines and the terminator. */
+  strip: boolean;
+  /** The strip dash is glued to the tag word (`<<-TAG`), not standalone. */
+  dashAttached: boolean;
+  /** Quoted/escaped delimiter → literal body (no expansion). */
+  quoted: boolean;
+  body: string;
+}
 interface Token {
   type: TokType;
   /** For WORD: the parsed parts. For OP: the operator text. */
@@ -31,6 +42,8 @@ interface Token {
   parts?: WordPart[];
   /** True when this token was not preceded by whitespace. */
   tightLeft?: boolean;
+  /** Present on `<<` operator tokens. */
+  heredoc?: HeredocPending;
 }
 
 const OPERATORS = [
@@ -65,10 +78,67 @@ export function tokenize(input: string): Token[] {
   let lastWasWs = true;
   let wordTightLeft = false;
 
+  // Heredocs seen on the current line, in order; bodies are consumed raw at
+  // the newline that ends the command line, before tokenizing continues —
+  // exactly where bash reads them.
+  const pendingHeredocs: HeredocPending[] = [];
+  let awaitingTag: HeredocPending | null = null;
+
   const flush = () => {
+    if (awaitingTag && cur.length > 0) {
+      const h = awaitingTag;
+      // `<<- TAG` (spaced): the strip dash flushes as a standalone word that
+      // belongs to the operator, not the command — swallow it and keep
+      // waiting; the next word is the delimiter.
+      if (h.strip && !h.dashAttached && cur.length === 1 && cur[0].kind === 'Text' && cur[0].text === '-' && !cur[0].escaped) {
+        cur = [];
+        fdDigits = '';
+        return;
+      }
+      awaitingTag = null;
+      // `<<-TAG`: the marker dash is part of the scanned word; remove it so
+      // the token and the terminator comparison both see the clean tag.
+      if (h.strip && h.dashAttached && cur[0].kind === 'Text' && cur[0].text.startsWith('-')) {
+        cur = [{ kind: 'Text', text: cur[0].text.slice(1), escaped: cur[0].escaped }, ...cur.slice(1)];
+      }
+      h.tag = cur
+        .map((p) => (p.kind === 'Text' || p.kind === 'SingleQuoted' ? p.text : '?'))
+        .join('');
+      // any quoting/escaping in the delimiter makes the body literal
+      h.quoted = cur.some((p) => p.kind !== 'Text' || p.escaped === true);
+    }
     pushWord(cur, wordTightLeft);
     cur = [];
     fdDigits = '';
+  };
+
+  /**
+   * Read heredoc bodies from the raw input: one per pending heredoc, in
+   * order, each running to its terminator line. Lines are consumed verbatim
+   * (never tokenized) so `;`, `|`, quotes and `$` in a body are text.
+   */
+  const consumeHeredocBodies = () => {
+    for (const h of pendingHeredocs.splice(0)) {
+      const lines: { text: string; hadNl: boolean }[] = [];
+      let terminated = false;
+      for (;;) {
+        if (i >= n) break; // EOF without terminator: take what is there
+        const nl = input.indexOf('\n', i);
+        const end = nl === -1 ? n : nl;
+        const raw = input.slice(i, end);
+        const bare = h.strip ? raw.replace(/^\t+/, '') : raw;
+        if (bare === h.tag) {
+          terminated = true;
+          i = nl === -1 ? n : nl + 1;
+          break;
+        }
+        lines.push({ text: h.strip ? bare : raw, hadNl: nl !== -1 });
+        i = nl === -1 ? n : nl + 1;
+        if (nl === -1) break;
+      }
+      const lastNl = terminated ? true : lines.length > 0 && lines[lines.length - 1].hadNl;
+      h.body = lines.map((l) => l.text).join('\n') + (lines.length && lastNl ? '\n' : '');
+    }
   };
 
   const beginWordPart = () => {
@@ -91,6 +161,8 @@ export function tokenize(input: string): Token[] {
       tokens.push({ type: 'OP', op: '\n', tightLeft: false });
       lastWasWs = true;
       i++;
+      // heredoc bodies follow the newline, in pending order
+      consumeHeredocBodies();
       continue;
     }
 
@@ -152,9 +224,31 @@ export function tokenize(input: string): Token[] {
         advance = 3;
       }
       if (matched === '<<') {
-        throw new FauxnixParseError(
-          'fauxnix: heredocs (<<) are not supported yet. Pass the text via echo pipe or a temp file instead.',
-        );
+        if (curIsFd) {
+          throw new FauxnixParseError(
+            'fauxnix: fd-numbered heredocs (N<<) are not supported; use plain << with a unique delimiter',
+          );
+        }
+        // `<<-` (dash immediately after) strips leading tabs; when the dash
+        // is glued to the delimiter it is sliced off at flush time.
+        const afterOp = i + advance; // first char past the operator
+        const strip = input[afterOp] === '-';
+        const dashAttached = strip && !/\s/.test(input[afterOp + 1] ?? '\n');
+        const heredoc: HeredocPending = {
+          tag: '',
+          strip,
+          dashAttached,
+          quoted: false,
+          body: '',
+        };
+        const tightLeft = !lastWasWs;
+        flush(); // push the preceding word BEFORE we start awaiting the delimiter
+        pendingHeredocs.push(heredoc);
+        awaitingTag = heredoc;
+        tokens.push({ type: 'OP', op: matched, tightLeft, heredoc });
+        lastWasWs = false;
+        i += advance;
+        continue;
       }
       const tightLeft = !lastWasWs;
       flush();
@@ -274,6 +368,9 @@ export function tokenize(input: string): Token[] {
     i++;
   }
   flush();
+  // input ended before the newline that would carry heredoc bodies: bash
+  // accepts it with a warning (empty/unterminated body) — take what is there
+  if (pendingHeredocs.length) consumeHeredocBodies();
   tokens.push({ type: 'EOF' });
   return tokens;
 }
@@ -1313,10 +1410,15 @@ export function parseCommand(input: string): CommandList {
       }
       if (t.type === 'OP' && isRedirectOp(t.op!)) {
         const op = t.op!;
+        const heredoc = t.heredoc;
         next();
         // fd-dup operators (2>&1, 1>&2) carry their own target
         const target = op === '2>&1' || op === '1>&2' ? '' : readRedirectTarget();
-        redirects.push({ op: normalizeRedirect(op), target });
+        redirects.push(
+          op === '<<' && heredoc
+            ? { op: normalizeRedirect(op), target, heredocBody: heredoc.body, heredocQuoted: heredoc.quoted }
+            : { op: normalizeRedirect(op), target },
+        );
         continue;
       }
 
@@ -1526,11 +1628,11 @@ function isFunctionDef(cmd: SimpleCommand): boolean {
 
 function isRedirectOp(op: string | undefined): boolean {
   if (!op) return false;
-  return ['>', '>>', '2>', '2>>', '&>', '&>>', '2>&1', '1>&2', '<'].includes(op);
+  return ['>', '>>', '2>', '2>>', '&>', '&>>', '2>&1', '1>&2', '<', '<<'].includes(op);
 }
 
 function normalizeRedirect(op: string): RedirectOp {
-  const known = ['>', '>>', '2>', '2>>', '&>', '&>>', '2>&1', '1>&2', '<'];
+  const known = ['>', '>>', '2>', '2>>', '&>', '&>>', '2>&1', '1>&2', '<', '<<'];
   if (known.includes(op)) return op as RedirectOp;
   throw new FauxnixParseError('fauxnix: unsupported redirect: ' + op);
 }
