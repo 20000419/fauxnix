@@ -1,0 +1,79 @@
+# Facade stub build pipeline (RFC #224 Option B GA, #242)
+#
+# Builds native/facade-stub.c for x64 and ARM64 with MSVC, emits SHA256SUMS,
+# and attaches the artifacts to the run. Release publishing (attaching to a
+# GitHub release / platform packages) stays manual until the RFC's benchmark
+# gate (T6/T7) passes.
+#
+# Code signing is intentionally a documented no-op: the GA bar requires no
+# unsigned binaries in the distribution path, and signing needs a
+# maintainer-held certificate. To enable: provide a certificate (secret or
+# HSM), then replace the SIGN placeholder below with signtool, e.g.
+#   signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /n <subject> bash-<arch>.exe
+name: stub
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build x64
+        shell: pwsh
+        run: |
+          cl /O2 /W4 /DUNICODE /D_UNICODE native\facade-stub.c /Fe:dist-stub\bash-x64.exe /link shell32.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build ARM64 (cross)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+
+      - name: Compile ARM64
+        shell: pwsh
+        run: |
+          cl /O2 /W4 /DUNICODE /D_UNICODE native\facade-stub.c /Fe:dist-stub\bash-arm64.exe /link shell32.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # SIGN: no-op by design — see the header comment.
+      - name: Checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-stub | Out-Null
+          $lines = foreach ($a in 'x64','arm64') {
+            $h = (Get-FileHash "dist-stub\bash-$a.exe" -Algorithm SHA256).Hash.ToLower()
+            "$h  bash-$a.exe"
+          }
+          $lines | Set-Content dist-stub\SHA256SUMS -Encoding ascii
+          Get-Content dist-stub\SHA256SUMS
+
+      - name: Smoke test x64 stub (routing round-trip)
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+          $dir = Join-Path $env:RUNNER_TEMP 'stub-smoke'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item dist-stub\bash-x64.exe "$dir\bash.exe"
+          @{"node" = (Get-Command node).Source; "bundle" = "$PWD\dist\facade-sea.cjs"} |
+            ConvertTo-Json | Set-Content "$dir\fauxnix-launch.json"
+          $out = & "$dir\bash.exe" -c 'echo stub-smoke-ok' | Select-Object -First 1
+          if ($out -ne 'stub-smoke-ok') { Write-Error "stub smoke failed: $out"; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facade-stub
+          path: dist-stub/

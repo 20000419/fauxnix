@@ -9,3 +9,6 @@ scratch/
 grok_work/
 *.tgz
 /.wt/
+
+# locally built facade stub binaries (release artifacts come from CI)
+dist-stub/
