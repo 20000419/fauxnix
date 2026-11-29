@@ -701,4 +701,4 @@ Effects: `process`
 
 ## Unspec'd commands
 
-`.`, `:`, `[`, `[[`, `alias`, `awk`, `base64`, `curl`, `dig`, `dirs`, `egrep`, `eval`, `exit`, `false`, `find`, `history`, `host`, `ifconfig`, `ip`, `kill`, `less`, `man`, `md5sum`, `more`, `netstat`, `nl`, `nslookup`, `pgrep`, `ping`, `pkill`, `popd`, `pushd`, `read`, `sed`, `seq`, `set`, `sha1sum`, `sha256sum`, `shift`, `source`, `ss`, `sudo`, `tac`, `tar`, `test`, `true`, `wget`, `xargs`, `yes`
+`.`, `:`, `[`, `[[`, `alias`, `awk`, `base64`, `curl`, `dig`, `dirs`, `egrep`, `eval`, `exit`, `false`, `find`, `history`, `host`, `ifconfig`, `ip`, `kill`, `less`, `man`, `md5sum`, `more`, `netstat`, `nl`, `nslookup`, `pgrep`, `ping`, `pkill`, `popd`, `pushd`, `read`, `sed`, `seq`, `set`, `sha1sum`, `sha256sum`, `shift`, `source`, `ss`, `sudo`, `tac`, `tar`, `test`, `true`, `wait`, `wget`, `xargs`, `yes`

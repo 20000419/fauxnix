@@ -29,6 +29,8 @@ export interface ListSegment {
   pipeline: Pipeline;
   /** ';' for the first segment, otherwise the operator seen before this one. */
   op: ';' | '&&' | '||';
+  /** `cmd &` — run this standalone pipeline asynchronously in its own process. */
+  background?: boolean;
 }
 
 export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand;

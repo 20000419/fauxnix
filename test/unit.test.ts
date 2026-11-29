@@ -511,8 +511,9 @@ describe('parser', () => {
     expect(() => parse('function foo { echo x; }')).toThrow(/functions/);
     expect(() => parse('foo() { echo x; }')).toThrow(/functions/);
     expect(() => parse('foo () { echo x; }')).toThrow(/functions/);
-    expect(() => parse('echo hi &')).toThrow(/background/);
-    expect(() => parse('echo hi &')).toThrow(/foreground/);
+    // background & is implemented (see background-jobs suites); a bare
+    // leading & with no command still fails loud
+    expect(() => parse('echo hi &')).not.toThrow();
     expect(() => parse('& echo hi')).toThrow(/background/);
     expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).toThrow(/C-style for/);
     expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).toThrow(/for x in/);

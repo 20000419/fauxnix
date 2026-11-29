@@ -331,6 +331,9 @@ export function varExpr(
       return '[string]$fx_prev';
     case '$':
       return '[string]$PID';
+    case '!':
+      // PID of the most recent background launch (`cmd &`); empty when none.
+      return '$(if ($env:FAUXNIX_BG_LAST) { [string]$env:FAUXNIX_BG_LAST } else { \'\' })';
     case 'HOSTNAME':
       return '$env:COMPUTERNAME';
     case '#':
@@ -347,6 +350,7 @@ export function varExpr(
 export function isSpecialShellVar(name: string): boolean {
   return (
     name === '?' ||
+    name === '!' ||
     name === '$' ||
     name === '#' ||
     name === '@' ||
@@ -1520,6 +1524,8 @@ export interface SegmentPlan {
   outputRedirects: Redirect[];
   /** First-stage `<` only — FAUXNIX_STDIN_FILE feed. */
   stdinRedirects: Redirect[];
+  /** `cmd &` — body is a launcher; the pipeline runs in its own process. */
+  background?: boolean;
 }
 
 /**
@@ -1562,6 +1568,12 @@ function heredocLineExpr(line: string): string {
   return exprOfWord(restored);
 }
 
+/**
+ * Last-stage redirects of a background command, as PS redirection operators
+ * appended to the child script's pipeline call (`> 'log' 2>&1`). PS supports
+ * the same operator spellings we need.
+ */
+
 /** The whole heredoc body as one PS string expression (newlines joined in). */
 function heredocBodyExpr(red: Redirect): string {
   const raw = red.heredocBody ?? '';
@@ -1595,6 +1607,16 @@ export function translateCommandList(
       );
     }
     const { defs, call } = translatePipelineBody(seg.pipeline, translation);
+    if (seg.background && (heredocRedirects.length || stdinRedirects.length)) {
+      throw new FauxnixParseError(
+        'fauxnix: a background command (cmd &) has no stdin; drop the heredoc/< feed or run in the foreground',
+      );
+    }
+    if (seg.background && outputRedirects.some((r) => r.op !== '2>&1' && r.op !== '1>&2')) {
+      throw new FauxnixParseError(
+        'fauxnix: output redirection with & is not supported yet (PS 5.1 encodings would diverge from bash-written files); use a foreground run or wait for redirect encoding parity',
+      );
+    }
     let body = defs ? defs + '\n' + call : call;
     // First-stage `< file` feeds stage zero via FAUXNIX_STDIN_FILE.
     // Later-stage `<` is owned inside the pipeline body, not this wrapper.
@@ -1617,6 +1639,60 @@ export function translateCommandList(
       const heredoc = heredocRedirects[heredocRedirects.length - 1]!;
       const pipeCall = call.startsWith('(& {') ? call.slice(1, -1) : call;
       body = (defs ? defs + '\n' : '') + '(' + heredocBodyExpr(heredoc) + ') | ' + pipeCall;
+    }
+    // `cmd &` — the whole pipeline runs asynchronously in its own PowerShell
+    // process. The launcher registers the PID in the session env so `$!` and
+    // `wait` work across segments; the child writes its exit code to a
+    // session-state file (a separate process cannot read another's exit
+    // code), and unredirected output is captured to session temp, never shown.
+    if (seg.background) {
+      const childScript = [
+        // minimal preamble the pipeline body expects from the wrapper:
+        // without $script:fx_exit pre-initialized, guards like
+        // `if ($script:fx_exit -eq 0) { Start-Sleep ... }` silently skip
+        '$script:fx_exit = 0',
+        '$fx_prev = 0',
+        defs ?? '',
+        call,
+        // derive our own code file from $PID — the launcher derives the same
+        // path from the process object it started
+        '$fx_bgcode = Join-Path (Split-Path -Parent $env:FAUXNIX_CWD_FILE) ((\'bg\' + $PID) + \'.code\')',
+        'try { [IO.File]::WriteAllText($fx_bgcode, [string]$script:fx_exit) } catch {}',
+        'exit $script:fx_exit',
+      ]
+        .filter((s) => s !== '')
+        .join('\n');
+      const encoded = Buffer.from(childScript, 'utf16le').toString('base64');
+      body = [
+        '$fx_bgdir = Split-Path -Parent $env:FAUXNIX_CWD_FILE',
+        '$fx_bgps = (Get-Process -Id $PID).Path',
+        '$fx_bgp = $null',
+        // No -RedirectStandard*: redirected children die with the parent
+        // console on PS 5.1. -WindowStyle Hidden gives the child its own
+        // hidden console — unredirected output goes there and is discarded
+        // (documented deviation: redirect explicitly inside the command),
+        // and the host's stdout protocol stays untouched.
+        'try { $fx_bgp = Start-Process -FilePath $fx_bgps -ArgumentList @(\'-NoProfile\',\'-NonInteractive\',\'-ExecutionPolicy\',\'Bypass\',\'-EncodedCommand\',\'' + encoded + '\') -PassThru -WindowStyle Hidden } catch { [Console]::Error.WriteLine(\'fauxnix: background launch failed: \' + $_.Exception.Message) }',
+        'if ($null -eq $fx_bgp) { $script:fx_exit = 1 }',
+        'else {',
+        '  $fx_bgcode = Join-Path $fx_bgdir ((\'bg\' + [string]$fx_bgp.Id) + \'.code\')',
+        // [string] first: PS `int + string` tries numeric addition and throws
+        '  $env:FAUXNIX_BG_JOBS = ((@($env:FAUXNIX_BG_JOBS -split \';\' | Where-Object { $_ -ne \'\' }) + ([string]$fx_bgp.Id + \'=\' + $fx_bgcode)) -join \';\')',
+        '  $env:FAUXNIX_BG_LAST = [string]$fx_bgp.Id',
+        '  $script:fx_exit = 0',
+        '}',
+      ].join('\n');
+      plans.push({
+        op: seg.op,
+        script: wrapScript(body),
+        body,
+        // the child owns its redirects; the launcher prints nothing
+        redirects: [],
+        outputRedirects: [],
+        stdinRedirects: [],
+        background: true,
+      });
+      continue;
     }
     plans.push({
       op: seg.op,

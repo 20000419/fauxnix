@@ -491,8 +491,8 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
         next: nextPos,
       };
     }
-    // ${1} ${#} ${@} ${*} — positional / special params (not ${#name} length)
-    if (inner === '#' || inner === '@' || inner === '*' || /^[0-9]+$/.test(inner)) {
+    // ${1} ${#} ${@} ${*} ${!} — positional / special params (not ${#name} length)
+    if (inner === '#' || inner === '@' || inner === '*' || inner === '!' || /^[0-9]+$/.test(inner)) {
       return { part: { kind: 'Var', name: inner }, next: nextPos };
     }
 
@@ -638,8 +638,8 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
     return { part: { kind: 'Var', name: input.slice(j, j + len) }, next: j + len };
   }
 
-  // special: $? $$ $0-$9 $# $@ $* — kept as symbolic Var; the translator maps them
-  if ('?$_#@*'.includes(input[j]) || /[0-9]/.test(input[j])) {
+  // special: $? $$ $0-$9 $# $@ $* $! — kept as symbolic Var; the translator maps them
+  if ('?$_#@*!'.includes(input[j]) || /[0-9]/.test(input[j])) {
     return { part: { kind: 'Var', name: input[j] }, next: j + 1 };
   }
   return null;
@@ -955,6 +955,23 @@ export function parseCommand(input: string): CommandList {
     );
   };
 
+  /** Set by consumeListOp when the segment just parsed ended with `&`. */
+  let pendingBackground = false;
+
+  /** Attach a pending `&` to the last segment, refusing mid-chain backgrounds. */
+  const markBackground = (segments: ListSegment[]): void => {
+    if (!pendingBackground) return;
+    pendingBackground = false;
+    const last = segments[segments.length - 1];
+    if (!last) return;
+    if (last.op !== ';') {
+      throw new FauxnixParseError(
+        'fauxnix: background & applies to one standalone command in fauxnix; it cannot terminate an && / || list (bash would background the whole list)',
+      );
+    }
+    last.background = true;
+  };
+
   /** Consume `;` / newline / `&&` / `||`. Trailing `&&`/`||` and `;;` fail loud (bash). */
   const consumeListOp = (stops?: Set<string>): ';' | '&&' | '||' | null => {
     const t = peek();
@@ -962,7 +979,18 @@ export function parseCommand(input: string): CommandList {
     if (t.op === '&') {
       // inside a case arm, `;&` / `;;&` is fallthrough — report that, not background
       if (stops && stops.has(';;')) throwCaseFallthrough();
-      throw new FauxnixParseError(BACKGROUND_MSG);
+      // `cmd &` — background launch of the standalone pipeline just parsed.
+      // bash backgrounds the whole && list; fauxnix scopes & to one segment,
+      // so refuse mid-chain instead of silently narrowing the job.
+      next();
+      while (peek().type === 'OP' && peek().op === '\n') next();
+      if (peek().type === 'OP' && (peek().op === '&&' || peek().op === '||')) {
+        throw new FauxnixParseError(
+          "fauxnix: syntax error near unexpected token `" + peek().op + "' (background & applies to one standalone command in fauxnix, not an && / || list)",
+        );
+      }
+      pendingBackground = true;
+      return ';';
     }
     if (t.op === ';;') {
       if (stops && stops.has(';;')) return null;
@@ -1014,6 +1042,7 @@ export function parseCommand(input: string): CommandList {
       const pipeline = parsePipeline();
       segments.push({ pipeline, op });
       const nextOp = consumeListOp();
+      markBackground(segments);
       if (nextOp === null) {
         if (peek().type === 'OP' && peek().op === ';;') throwUnexpectedDsemi();
         if (peek().type === 'EOF') break;
@@ -1130,6 +1159,7 @@ export function parseCommand(input: string): CommandList {
       segments.push({ pipeline, op });
       if (stop.has(';;') && isCaseFallthrough()) break;
       const nextOp = consumeListOp(stop);
+      markBackground(segments);
       if (nextOp === null) break;
       op = nextOp;
     }
