@@ -2897,6 +2897,54 @@ const shiftCmd: Handler = (args) => {
   ].join('\n');
 };
 
+/**
+ * `wait` — collect background jobs launched by `cmd &`.
+ * Bare `wait` waits for every outstanding job (exit 0, like bash); `wait N`
+ * waits for PID N and adopts its exit code; an unknown PID gives 127 with
+ * bash's message. Job registry lives in FAUXNIX_BG_JOBS (`id=codefile;...`);
+ * each child writes its exit code to its code file before exiting because a
+ * separate process cannot read another's exit status.
+ */
+const waitCmd: Handler = (args) => {
+  if (args.length > 1) {
+    return "[Console]::Error.WriteLine('wait: too many operands'); $script:fx_exit = 2";
+  }
+  const waitOne = (idExpr: string, unknown: () => string): string[] => [
+    '$fx_wid = [string](' + idExpr + ')',
+    '$fx_went = @($env:FAUXNIX_BG_JOBS -split \';\' | Where-Object { $_ -ne \'\' -and $_.Split(\'=\')[0] -eq $fx_wid })',
+    'if ($fx_went.Count -eq 0) { ' + unknown() + ' }',
+    'else {',
+    '  $fx_wcode = [string]$fx_went[0].Split(\'=\')[1]',
+    '  if (Get-Process -Id $fx_wid -ErrorAction SilentlyContinue) { try { Wait-Process -Id $fx_wid -ErrorAction Stop } catch {} }',
+    "  Start-Sleep -Milliseconds 50",
+    "  $fx_wrc = 127",
+    '  try { $fx_wrc = [int]([IO.File]::ReadAllText($fx_wcode).Trim()) } catch {}',
+    '  $script:fx_exit = $fx_wrc',
+    '  $env:FAUXNIX_BG_JOBS = (@($env:FAUXNIX_BG_JOBS -split \';\' | Where-Object { $_ -ne \'\' -and $_.Split(\'=\')[0] -cne $fx_wid }) -join \';\')',
+    '  foreach ($fx_wf in @($fx_wcode, ($fx_wcode -replace \'\\.code$\', \'.out\'), ($fx_wcode -replace \'\\.code$\', \'.err\'))) { Remove-Item -LiteralPath $fx_wf -Force -ErrorAction SilentlyContinue }',
+    '}',
+  ];
+  if (args.length === 1) {
+    return waitOne(
+      exprOfWord(args[0]),
+      () =>
+        "[Console]::Error.WriteLine('bash: wait: ' + $fx_wid + ': no such child'); $script:fx_exit = 127",
+    ).join('\n');
+  }
+  return [
+    '$fx_jobs = @($env:FAUXNIX_BG_JOBS -split \';\' | Where-Object { $_ -ne \'\' })',
+    'foreach ($fx_j in $fx_jobs) {',
+    '  $fx_wid = [string]$fx_j.Split(\'=\')[0]',
+    '  $fx_wcode = [string]$fx_j.Split(\'=\')[1]',
+    '  if (Get-Process -Id $fx_wid -ErrorAction SilentlyContinue) { try { Wait-Process -Id $fx_wid -ErrorAction Stop } catch {} }',
+    '  foreach ($fx_wf in @($fx_wcode, ($fx_wcode -replace \'\\.code$\', \'.out\'), ($fx_wcode -replace \'\\.code$\', \'.err\'))) { Remove-Item -LiteralPath $fx_wf -Force -ErrorAction SilentlyContinue }',
+    '}',
+    // bash: bare wait returns 0 after waiting for all jobs
+    '$env:FAUXNIX_BG_JOBS = \'\'',
+    '$script:fx_exit = 0',
+  ].join('\n');
+};
+
 /* ------------------------------------------------------------------ */
 
 export const specs: CommandSpec[] = [
@@ -3263,4 +3311,5 @@ export const handlers: Record<string, Handler> = {
   alias,
   set,
   shift: shiftCmd,
+  wait: waitCmd,
 };

@@ -274,7 +274,7 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
   word expansion precedes the temporary environment).
 - `yes` is capped at 65,536 lines — PS 5.1 pipelines cannot signal upstream producers to stop, so
   an unbounded `yes | head` would hang.
-- `tail -f`, `eval`, `alias`, `env -i`/`--ignore-environment`, background `&`, and
+- `tail -f`, `eval`, `alias`, `env -i`/`--ignore-environment`, and
   output/fd redirects on a non-last pipeline stage are rejected with operation-specific,
   actionable error messages instead of misbehaving. Per-stage `<` remains supported.
   (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;` only),
@@ -283,7 +283,13 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
   `${name:off:len}` are supported. Heredocs are supported — `<<TAG`, `<<-TAG` (tab
   stripping), and `<<'TAG'` (literal); unquoted bodies expand `$var`/`${...}`/`$(cmd)`
   per line, and shapes fauxnix cannot reproduce exactly (backslash escapes, backticks)
-  fail loud pointing at the quoted form.)
+  fail loud pointing at the quoted form. Background jobs are supported — `cmd &`
+  runs the pipeline in its own PowerShell process, `$!` reports the PID, `wait` /
+  `wait <pid>` collect with bash exit semantics (bare `wait` → 0, unknown pid → 127);
+  deviations: no job control (`jobs`/`fg`/`bg`/`%n`), `&` cannot terminate an `&&`/`||`
+  list (fauxnix scopes it to one standalone command and rejects mid-chain use),
+  output redirects and stdin feeds with `&` fail loud, and unredirected background
+  output is discarded into the child's hidden console.)
 - `command -v <builtin>` prints `/usr/bin/<name>` where bash prints the bare builtin name;
   exit codes and empty-result semantics match.
 - `chmod` maps only the read-only bit; exec bits are no-ops on Windows. `chown` is a silent no-op
