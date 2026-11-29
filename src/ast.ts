@@ -95,12 +95,18 @@ export interface Assignment {
 
 export type RedirectOp =
   | '>' | '>>' | '2>' | '2>>' | '&>' | '&>>'
-  | '2>&1' | '1>&2' | '<';
+  | '2>&1' | '1>&2' | '<'
+  /** Heredoc: target is the delimiter; the body feeds stage zero as stdin. */
+  | '<<';
 
 export interface Redirect {
   op: RedirectOp;
   /** Target path (words are already flattened; no vars in v1 targets except $VAR which is kept raw). */
   target: string;
+  /** For << only: the raw body (tab-stripped for <<-), ending in a newline when terminated. */
+  heredocBody?: string;
+  /** For << only: quoted/escaped delimiter — the body must not be expanded. */
+  heredocQuoted?: boolean;
 }
 
 /** A word is a sequence of parts that concatenate into one argument. */
