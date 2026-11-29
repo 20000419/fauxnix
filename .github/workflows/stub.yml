@@ -34,6 +34,7 @@ jobs:
       - name: Build x64
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force dist-stub | Out-Null
           cl /O2 /W4 /DUNICODE /D_UNICODE native\facade-stub.c /Fe:dist-stub\bash-x64.exe /link shell32.lib user32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -45,6 +46,7 @@ jobs:
       - name: Compile ARM64
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force dist-stub | Out-Null
           cl /O2 /W4 /DUNICODE /D_UNICODE native\facade-stub.c /Fe:dist-stub\bash-arm64.exe /link shell32.lib user32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
