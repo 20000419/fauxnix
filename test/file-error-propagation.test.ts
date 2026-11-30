@@ -32,14 +32,14 @@ describe('file and archive cmdlet failures enter their declared catch blocks', (
     ['rmdir directory', 'Remove-Item'],
     ['touch file', 'File]::Create'],
     ['mktemp -d', 'New-Item'],
-    ['ln target link', 'New-Item'],
+    ['ln target link', '::HardLink'],
     ['gzip file', 'Remove-Item'],
     ['gunzip file.gz', 'Remove-Item'],
     ['zip archive file', 'Move-Item'],
   ])('%s makes %s errors terminating before reporting success', (command, cmdlet) => {
     // .NET creation calls (#255 literal paths) throw natively — terminating
     // by construction; cmdlets need -ErrorAction Stop.
-    if (cmdlet === 'CreateDirectory' || cmdlet === 'File]::Create') {
+    if (cmdlet === 'CreateDirectory' || cmdlet === 'File]::Create' || cmdlet === '::HardLink') {
       expect(bodyOf(command)).toContain(cmdlet);
       return;
     }
