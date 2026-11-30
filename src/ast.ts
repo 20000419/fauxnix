@@ -14,6 +14,7 @@
  *   - control:              if/then/elif/else/fi, for-in, C-style for ((init; cond; step)), while/until, case
  *   - functions:            name() { ...; } and function name { ...; }
  *   - array assignment:     A=(x y z)  (sidecar FAUXNIX_ARRS)
+ *   - append assignment:    A+=text (scalar / element 0), A+=(x y), ((arith))
  *
  * Explicitly unsupported (parser throws a helpful FauxnixError):
  *   heredocs, subshells (...), background &,
@@ -110,8 +111,10 @@ export interface Assignment {
   name: string;
   /** Scalar value; for arrays, first element (or empty Word) so export paths stay valid. */
   value: Word;
-  /** Set ⇒ bash array assignment `A=(x y z)`. */
+  /** Set ⇒ bash array assignment `A=(x y z)` or compound append `A+=(x y)`. */
   values?: Word[];
+  /** `NAME+=` append. Absent on ordinary `NAME=` assignment. */
+  append?: boolean;
 }
 
 export type RedirectOp =

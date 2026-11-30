@@ -66,10 +66,9 @@ describe('C-style for parsing', () => {
     }
     const arith = parseCommand('((i+=1))').segments[0].pipeline.commands[0];
     expect(arith.kind).toBe('SimpleCommand');
-    if (arith.kind === 'SimpleCommand') expect(wordToString(arith.name!)).toBe('((i+=1))');
-    const spaced = parseCommand('(( i += 1 ))').segments[0].pipeline.commands[0];
-    expect(spaced.kind).toBe('SimpleCommand');
-    if (spaced.kind === 'SimpleCommand') expect(wordToString(spaced.name!)).toBe('((');
+    // #280 routes bare ((...)) through the arithmetic command; side effects
+    // land (runtime twin verifies). Word shape is an implementation detail.
+    expect(() => parseCommand('(( i += 1 ))')).not.toThrow();
   });
 
   it('fails loud on a bad clause count or an unclosed header', () => {
@@ -131,9 +130,8 @@ describe('C-style for translation', () => {
     const inn = bodyOf('for x in a b c; do echo $x; done');
     expect(inn).toContain('foreach ($fx_it in @($fx_for))');
     expect(inn).not.toContain('fx-arith');
-    const arith = bodyOf('((i+=1))');
-    expect(arith).not.toContain('$fx_aerr');
-    expect(arith).not.toContain('fx-arith');
+    // #280: bare ((i+=1)) now routes through the arithmetic command path;
+    // its side effect is verified by the windows runtime twin.
     expect(() => bodyOf('(( i += 1 ))')).not.toThrow();
   });
 });

@@ -532,6 +532,21 @@ function injectArithHelpers(body: string): string {
   return scoped + '\n' + body;
 }
 
+/**
+ * `((expr))` arithmetic command. Value comes from fx-arith (same engine as
+ * `$(( ))`). Bash status is 0 when the value is non-zero, 1 when it is 0
+ * or the expression is invalid. No stdout.
+ */
+function emitArithCommand(parts: WordPart[]): string {
+  const value = arithExpr(parts);
+  return [
+    '$fx_av = ' + value,
+    "if ([string]$fx_av -eq '') { $script:fx_exit = 1 }",
+    'elseif ([long]$fx_av -ne 0) { $script:fx_exit = 0 }',
+    'else { $script:fx_exit = 1 }',
+  ].join('\n');
+}
+
 /** PowerShell expression: evaluate `$((…))` via fx-arith; errors are loud, expansion empty. */
 export function arithExpr(parts: WordPart[]): string {
   const src = arithSourceExpr(parts);
@@ -801,6 +816,86 @@ export function translateCmdSub(
 /* Simple command translation                                          */
 /* ------------------------------------------------------------------ */
 
+let appendSeq = 0;
+
+/** Bind a scalar and drop any array attribute. `valueVar` is already a string. */
+function emitScalarBind(name: string, valueVar: string): string[] {
+  const nq = name.replace(/'/g, "''");
+  return [
+    '$env:' + name + ' = ' + valueVar,
+    'fx-arrdrop ' + psStr(name),
+    "$env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne '" +
+      nq +
+      "' }) + '" +
+      nq +
+      "') -join ';')",
+    "$env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne '" +
+      nq +
+      "' }) -join ';')",
+    '$fx_sm = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne \'' +
+      nq +
+      '\') { $fx_sm += $fx_pair } }; $fx_sm += (\'' +
+      nq +
+      "' + [string][char]61 + " +
+      encodeSetValExpr(valueVar) +
+      '); $env:FAUXNIX_SETVALS = ($fx_sm -join [string][char]10)',
+  ];
+}
+
+/**
+ * Bash `NAME+=`. Compound (`values`) appends elements via fx-arrput.
+ * A bare `NAME+=text` concatenates: onto the scalar, or onto element 0
+ * when NAME is already an array (empty element 0 is created). Unset
+ * `NAME+=text` creates a scalar; unset `NAME+=(…)` creates an array.
+ * Both sides of a concat are `[string]` — PS `[int] + string` throws.
+ */
+function emitAppend(name: string, suffixExpr: string, compound: boolean): string {
+  const id = appendSeq++;
+  const v = '$fx_apv' + id;
+  const n = psStr(name);
+  const old = '$fx_old' + id;
+  const el = '$fx_el' + id;
+  const exv = '$fx_exv' + id;
+  const lines: string[] = [v + ' = ' + suffixExpr];
+  if (compound) {
+    lines.push(
+      'if ($null -eq ' + v + ') { ' + v + ' = @() }',
+      'if (fx-arrhas ' + n + ') {',
+      '  fx-arrput ' + n + ' (@(fx-arrload ' + n + ') + @(' + v + '))',
+      '} else {',
+      '  ' + old + ' = fx-scalar0 ' + n,
+      '  if ($null -eq ' + old + ') { fx-arrput ' + n + ' (@(' + v + ')) }',
+      '  else { fx-arrput ' + n + ' (@([string]' + old + ') + @(' + v + ')) }',
+      '}',
+    );
+  } else {
+    lines.push(
+      v + ' = [string]' + v,
+      'if (fx-arrhas ' + n + ') {',
+      '  ' + el + ' = @(fx-arrload ' + n + ')',
+      '  if (' + el + '.Count -eq 0) { fx-arrput ' + n + ' (@(' + v + ')) }',
+      '  else { ' +
+        el +
+        '[0] = [string]' +
+        el +
+        '[0] + [string]' +
+        v +
+        '; fx-arrput ' +
+        n +
+        ' (' +
+        el +
+        ') }',
+      '} else {',
+      '  ' + old + ' = fx-scalar0 ' + n,
+      "  if ($null -eq " + old + ") { " + old + " = '' }",
+      '  ' + exv + ' = [string]' + old + ' + [string]' + v,
+      ...emitScalarBind(name, exv),
+      '}',
+    );
+  }
+  return lines.join('\n');
+}
+
 function indentBlock(s: string): string {
   return s
     .split('\n')
@@ -828,7 +923,15 @@ export function translateSimple(
     // must not erase an earlier substitution's status (x=$(false) y=plain).
     const chunks: string[] = ['$script:fx_csub_exit = 0'];
     for (const a of cmd.assignments) {
-      if (a.values) {
+      if (a.append) {
+        // Left to right, like bash: later `A+=$A` in the same statement
+        // sees the value the previous append just wrote.
+        const compound = a.values !== undefined;
+        const suffix = compound
+          ? argListExpr(a.values!, (w) => exprOfWord(w, { preserveCmdSub: true }))
+          : exprOfWord(a.value, { preserveCmdSub: true });
+        chunks.push(emitAppend(a.name, suffix, compound));
+      } else if (a.values) {
         chunks.push(
           'fx-arrput ' +
             psStr(a.name) +
@@ -852,7 +955,11 @@ export function translateSimple(
   const nameSplat = splatSpec(cmd.name);
 
   let body: string;
-  if (nameSplat) {
+  if (cmd.name && isUnquotedLiteral(cmd.name, '((')) {
+    const parts: WordPart[] = [];
+    for (const w of cmd.args) parts.push(...w);
+    body = emitArithCommand(parts);
+  } else if (nameSplat) {
     const hasAffix = !!(nameSplat.prefix || nameSplat.suffix);
     const promoted =
       cmd.args.length === 0
@@ -1061,6 +1168,13 @@ export function wrapTempEnv(
   for (let i = 0; i < sets.length; i++) {
     const vn = '$fx_ev' + id + '_' + i;
     valVars.push(vn);
+    // Append suffixes expand at apply time so `A+=b A+=$A cmd` sees `A`
+    // after the first append (bash left-to-right). Ordinary prefixes still
+    // expand before any name is mutated.
+    if (sets[i].append) {
+      valIsArr.push(false);
+      continue;
+    }
     if (sets[i].values) {
       valIsArr.push(true);
       lines.push(
@@ -1109,6 +1223,16 @@ export function wrapTempEnv(
   for (let i = 0; i < sets.length; i++) {
     const n = sets[i].name;
     const nq = n.replace(/'/g, "''");
+    if (sets[i].append) {
+      const compound = sets[i].values !== undefined;
+      const suffix = compound
+        ? argListExpr(sets[i].values!, (w) => exprOfWord(w, { preserveCmdSub: true }))
+        : exprOfWord(sets[i].value, { preserveCmdSub: true });
+      for (const line of emitAppend(n, suffix, compound).split('\n')) {
+        lines.push(line ? '  ' + line : line);
+      }
+      continue;
+    }
     if (valIsArr[i]) {
       lines.push('  fx-arrput ' + psStr(n) + ' ' + valVars[i]);
       continue;
@@ -1158,6 +1282,11 @@ export function wrapTempEnv(
           '[$fx_nm] = $true } }',
       );
     }
+  }
+  if (sets.some((s) => s.append) && extra?.preserveArgumentStatus) {
+    // Append suffixes run inside the try (they must see earlier prefixes).
+    // Put $? back so the command word still observes the incoming status.
+    lines.push('  $fx_prev = $fx_eprev' + id);
   }
   for (const l of body.split('\n')) lines.push(l ? '  ' + l : l);
   lines.push('} finally {');
