@@ -15,6 +15,7 @@
 // A checksum mismatch exits non-zero, names the asset, and does not leave the dest.
 //
 // Live: node scripts/fetch-stub.mjs [--tag vX.Y.Z] [--repo owner/name] [--out <path>]
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -193,6 +194,38 @@ const repo = repoName(opts.repo);
 const assetName = `bash-${arch}.exe`;
 const dest = resolve(opts.out || defaultOut(arch, process.env));
 
+/**
+ * Provenance verification (#242 decision A): `gh attestation verify` proves
+ * the downloaded binary was built by the repository's stub workflow. This
+ * anchors authenticity to the GitHub identity without a purchased code
+ * signing certificate. Soft requirement: no gh CLI, an unauthenticated gh
+ * without public-repo attestation read access, or --fixture mode degrade to
+ * checksum-only with a loud notice — never a silent skip.
+ */
+function verifyAttestation(file, repo, isFixture) {
+  if (isFixture) {
+    console.error('fauxnix fetch-stub: fixture mode — attestation verification skipped (checksum-only)');
+    return;
+  }
+  const probe = spawnSync('gh', ['--version'], { windowsHide: true, encoding: 'utf8' });
+  if (probe.error || probe.status !== 0) {
+    console.error('fauxnix fetch-stub: gh CLI not found — attestation NOT verified (checksum-only)');
+    return;
+  }
+  const res = spawnSync(
+    'gh',
+    ['attestation', 'verify', file, '--repo', repo],
+    { windowsHide: true, encoding: 'utf8' },
+  );
+  if (res.status === 0) {
+    console.error(`fauxnix fetch-stub: attestation verified against ${repo} (built by its CI)`);
+    return;
+  }
+  const detail = (res.stderr || res.stdout || '').trim().split(/\r?\n/)[0];
+  console.error(`fauxnix fetch-stub: attestation verification unavailable — ${detail || 'no attestations for this file'}`);
+  console.error('fauxnix fetch-stub: proceeding checksum-only; binaries predate attestations or gh lacks access');
+}
+
 try {
   const loaded = opts.fixture
     ? await loadFixture(opts.fixture, assetName)
@@ -201,6 +234,7 @@ try {
   const expected = sums.get(assetName);
   if (!expected) throw new Error(`SHA256SUMS has no entry for ${assetName}`);
   commitVerified(dest, assetName, loaded.bytes, expected);
+  verifyAttestation(dest, repo, !!opts.fixture);
   console.log(`FAUXNIX_FACADE_STUB=${dest}`);
   console.error(`fauxnix fetch-stub: verified ${assetName} from ${loaded.label}`);
   console.error(`fauxnix fetch-stub: sha256 ${expected}`);

@@ -44,6 +44,8 @@ describe('fetch-stub release fixture (no network)', () => {
       expect(readFileSync(out).equals(x64)).toBe(true);
       expect(result.stderr).toMatch(/verified bash-x64\.exe/);
       expect(result.stderr).not.toMatch(/checksum mismatch/i);
+      // fixture mode degrades attestation to checksum-only — loudly
+      expect(result.stderr).toMatch(/attestation verification skipped/i);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

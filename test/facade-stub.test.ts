@@ -25,12 +25,19 @@ describe('facade stub pipeline (#242)', () => {
     expect(build).toContain('--arch');
   });
 
-  it('ships the CI workflow building both arches with a signing no-op marker', () => {
+  it('ships the CI workflow building both arches with attestations and release upload', () => {
     const wf = readFileSync('.github/workflows/stub.yml', 'utf8');
     expect(wf).toContain('bash-x64.exe');
     expect(wf).toContain('bash-arm64.exe');
-    expect(wf).toContain('signtool');
     expect(wf).toContain('stub-smoke-ok');
+    // decision A on #242: build provenance anchors authenticity to this repo's CI
+    expect(wf).toContain('actions/attest-build-provenance');
+    expect(wf).toContain('attestations: write');
+    expect(wf).toContain('id-token: write');
+    // v* tags attach the binaries + sums to the release for fetch-stub
+    expect(wf).toContain('gh release upload');
+    // a purchased signtool certificate can still layer on top later
+    expect(wf).toContain('signtool');
   });
 
   it('keeps stub binaries out of the npm package and the repo', () => {
