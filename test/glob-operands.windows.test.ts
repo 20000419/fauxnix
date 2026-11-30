@@ -230,6 +230,16 @@ describe.skipIf(!runnable)('operand globs and literal ln on Windows', { timeout:
     // Git Bash `ln -s a.txt sym1` on this host exited 0 but created a regular
     // file (stat: regular file, readlink exit 1). fauxnix creates a real
     // symlink when the process is allowed to; that is the existing contract.
+    // Symlink creation needs the SeCreateSymbolicLinkPrivilege (admin or
+    // Windows Developer Mode) — skip where the host cannot grant it.
+    const probe = await run('ln -s src.txt sl-probe.txt');
+    if (probe.exitCode !== 0 || !existsSync(join(directory, 'sl-probe.txt'))) {
+      const kind = await run('stat -c %F sl-probe.txt');
+      if (kind.stdout.trim() !== 'symbolic link') {
+        console.log('skipping symlink test: host lacks symlink privilege');
+        return;
+      }
+    }
     const result = await run('ln -s src.txt sl.txt');
     expect(result.exitCode, result.stderr).toBe(0);
     const kind = await run('stat -c %F sl.txt');

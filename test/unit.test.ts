@@ -295,9 +295,8 @@ describe('parser', () => {
     expect(cmd.args[1][0].slice).toBeUndefined();
   });
 
-  it('rejects A+=(x) and ${name/#} / non-@ subscript slices with an alternative', () => {
-    expect(() => parse('A+=(x)')).toThrow(/\$\{A\[@\]\} x/);
-    expect(() => parse('A+=(x)')).toThrow(/A=\(x y\)/);
+  it('rejects ${name/#} / non-@ subscript slices with an alternative; A+=(x) is implemented (#278)', () => {
+    expect(() => parse('A+=(x)')).not.toThrow();
     expect(() => parse('echo ${X/#a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     expect(() => parse('echo ${X/%a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     // ${A[@]:off:len} is fx-arrslice. Element and * slices stay rejected.
