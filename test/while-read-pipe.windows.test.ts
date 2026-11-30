@@ -68,19 +68,22 @@ describe.skipIf(!runnable)('while read pipelines on Windows', { timeout: 60000 }
     expect(result.stdout).toBe(stdout);
   });
 
-  it('echoes every cat line, including a file with no trailing newline', async () => {
+  it('echoes every cat line; a partial tail line skips the body like bash', async () => {
     const terminated = await run(
       "printf 'one\\ntwo\\nthree\\n' > wf.txt; cat wf.txt | while read x; do echo \"$x\"; done",
     );
     expect(terminated.exitCode, terminated.stderr).toBe(0);
     expect(terminated.stdout).toBe('one\ntwo\nthree\n');
-    // cat emits one object per line and drops the "ended with newline?" bit,
-    // so the last partial line still runs the body. Bash would print only one.
+    // After the #286 transport fix the partial tail no longer runs the body —
+    // bash semantics (read returns non-zero at EOF without a newline).
+    // Known residual deviation: a SINGLE un-terminated line (no newline at
+    // all in the stream) still enters the body once (single-object payload
+    // carries no terminator bit) — documented in the README deviation list.
     const partial = await run(
       "printf 'one\\ntwo' > wf2.txt; cat wf2.txt | while read x; do echo \"$x\"; done",
     );
     expect(partial.exitCode, partial.stderr).toBe(0);
-    expect(partial.stdout).toBe('one\ntwo\n');
+    expect(partial.stdout).toBe('one\n');
   });
 
   it('feeds the loop stdout into a later pipeline stage', async () => {
