@@ -44,13 +44,13 @@ Ordered by observed agent emission frequency in our benchmark transcripts:
 
 | # | Item | Notes | Target |
 |---|---|---|---|
-| A1 | `while`/`until`, `case x in ...) ;; esac`, `elif` | natural completion of the control-flow family started in #109/#110; `case` is common in install snippets agents copy | v0.7 |
-| A2 | word-level `$((...))` arithmetic | currently loud-reject (#113); the emit-rate is high (loop counters) — implement on the existing fx-arith engine | v0.7 |
-| A3 | array assignment `A=(x y z)` + `${name//pat/str}`, `${name:off:len}` | arrays already exist via sidecar (FAUXNIX_ARRS); assignment is the missing door | v0.8 |
+| A1 | `while`/`until`, `case x in ...) ;; esac`, `elif` | **On main (v0.7):** `while` / `until`, `case` with `;;`, and `elif`. **Not merged:** [PR #282](https://github.com/20000419/fauxnix/pull/282) accepts a pipeline `while` only when the test is a single `read` or `read -r`. Any other `while` test fails at translate time. Pipeline `until` stays a parse error. Custom `IFS` and `read` options other than `-r` fail loud. Assigned names stay in the session (not a bash subshell). [PR #275](https://github.com/20000419/fauxnix/pull/275) adds `;&` and `;;&`; `;;`-only cases stay if/elseif. A lone `&` in an arm stays a syntax error. Adjacent, not this row: C-style `for ((init; cond; step))` is [PR #280](https://github.com/20000419/fauxnix/pull/280) (`break N` / `continue N` still unsupported) | v0.7 |
+| A2 | word-level `$((...))` arithmetic | **On main:** word-level `$((...))`. **Not merged:** [PR #278](https://github.com/20000419/fauxnix/pull/278) adds the `((expr))` command and `+=`. No `declare -i`, so numeric `+=` is string concatenation. `for ((;;))` is #280, not this row | v0.7 |
+| A3 | array assignment `A=(x y z)` + `${name//pat/str}`, `${name:off:len}` | **On main:** `A=(x y z)`, `${name//pat/str}`, scalar `${name:off:len}`. **Not merged:** [PR #276](https://github.com/20000419/fauxnix/pull/276) adds `${name[@]:offset:length}` only. Still rejected there: `${name[*]:offset:length}`, `${name[i]:offset:length}`, and `${name[@]:-word}` | v0.8 |
 | A4 | positional params `$1`/`$@`/`set --` | needed by sourced-script patterns; interacts with A6 | v0.8 |
 | A5 | `$(cmd1; cmd2)` multi-segment substitution | translate-time recursion exists; segment plumbing is local | v0.8 |
-| A6 | shell functions + real `source` of scripts | **leaning wontfix**: sessions persist across PowerShell hosts, functions do not survive a host death; would need a function registry sidecar. Revisit only with corpus evidence | open |
-| A7 | heredocs | **leaning wontfix**: rare in agent one-liners; `printf` covers the emit case. Revisit with corpus evidence | open |
+| A6 | shell functions + real `source` of scripts | **Not wontfix.** [PR #287](https://github.com/20000419/fauxnix/pull/287) adds `name() { …; }`, `function name { …; }`, `function name() { …; }`, calls, recursion, dynamic `local`, and `return`. Not merged. Still fail-loud, so this row is not done: real `source` of scripts (dotenv `NAME=VALUE` only), `export -f`, `unset -f`, `type -f`, subshell or `if`/`for`/`while`/`case` bodies, redirections on the definition, definitions in a pipeline, overriding builtins, `local -n` / `declare -g`, and a function call in a pipeline. A host restart drops function bodies. Do not mark `export -f` or general `source` as supported | open |
+| A7 | heredocs | **Done. Merged [#270](https://github.com/20000419/fauxnix/pull/270).** `<<TAG`, `<<-TAG` (tab stripping), `<<'TAG'` (literal). Expanding bodies fail loud on backticks, backslash escapes, and a nested `<<` (quote the delimiter). Not a wontfix | done (#270) |
 
 Rule for A-track waves: every accepted item lands with (a) translate-time
 tests, (b) real-PowerShell integration tests, (c) a differential case against
@@ -69,7 +69,7 @@ Git Bash appended to the corpus (see C1), (d) README deviations updated.
 
 | # | Item | Notes | Target |
 |---|---|---|---|
-| C1 | differential corpus promoted into the repo | 52/53 cases live in scratch today; move to `test/differential/` with a Git-Bash-optional runner (`FAUXNIX_DIFF_ORACLE` env), grow toward 200 cases, run as a scheduled CI job | v0.7 |
+| C1 | differential corpus promoted into the repo | 52/53 cases live in scratch today; move to `test/differential/` with a Git-Bash-optional runner (`FAUXNIX_DIFF_ORACLE` env), grow toward 200 cases, run as a scheduled CI job. **On main the primary corpus is 270 cases** (the README figure is left at 270 on purpose). [PR #277](https://github.com/20000419/fauxnix/pull/277) grows it to 404 and is not merged | v0.7 |
 | C2 | locale matrix | all real-PowerShell validation so far is one zh-CN box; CI (en-US) covers only part; add explicit zh-CN/en-US case set for error wording + encoding | v0.7 |
 | C3 | PowerShell 7 (`pwsh`) compatibility tier | document deltas, allow `FAUXNIX_PS=pwsh`; PS 5.1 stays the contract | v0.8 |
 | C4 | ARM64 in the CI matrix | GitHub has windows-11-arm runners; claim currently untested | v0.8 |
@@ -118,11 +118,11 @@ Git Bash appended to the corpus (see C1), (d) README deviations updated.
 - Telemetry of any kind; update nagging
 - Sandboxing/policy beyond the current network guard (that belongs to the
   harness, not the shell)
-- A7 heredocs and A6 functions **unless** corpus evidence changes the verdict
+- A7 heredocs as a non-goal (shipped in #270). A6 is not a wontfix: functions are [PR #287](https://github.com/20000419/fauxnix/pull/287). `export -f` and sourcing general scripts stay out of scope
 
 ## Open questions (discuss on the tracking issue)
 
-1. `case` with fallthrough (`;&`) — support or reject loudly in v0.7's A1?
+1. `case` with fallthrough (`;&`) — **support**, in [PR #275](https://github.com/20000419/fauxnix/pull/275) (`;&` runs the next body without testing its pattern; `;;&` keeps testing the original word). Not merged. A lone `&` in an arm (`echo A & ;;`) stays a syntax error. Do not document fallthrough as on main.
 2. Should B2's spawn fallback also serve `fauxnix check` (no host needed)?
 3. Is a `--dry-run`/`fauxnix translate --explain` (annotated PS output for
    learning) worth D3's quickstarts, or scope creep?

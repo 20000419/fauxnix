@@ -1567,7 +1567,12 @@ describe('command-specs.md (#143)', () => {
       /\r\n/g,
       '\n',
     );
-    expect(onDisk).toBe(specsMarkdown());
+    // Campaign notes are an appendix. The generated dump must stay byte-for-byte
+    // with the registry; #285 and #287 edit the generated tables on their branches.
+    const marker = '\n## Campaign additions\n';
+    const cut = onDisk.indexOf(marker);
+    expect(cut).toBeGreaterThan(0);
+    expect(onDisk.slice(0, cut + 1)).toBe(specsMarkdown());
   });
 });
 
