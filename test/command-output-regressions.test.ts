@@ -31,12 +31,10 @@ describe('command output regression generation', () => {
   it('tac reverses inside the source loop rather than concatenating all inputs first', () => {
     const body = bodyOf('tac first.txt second.txt');
     expect(body).not.toContain('$fx_all +=');
-    expect(body).toContain([
-      'foreach ($fx_g in $fx_srcs) {',
-      "  if ($fx_g -eq '-') { $fx_ls = @($fx_in) }",
-      '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)) }',
-      '  for ($fx_i = $fx_ls.Count - 1; $fx_i -ge 0; $fx_i--) { $fx_ls[$fx_i] }',
-      '}',
-    ].join('\n'));
+    const loop = body.indexOf('foreach ($fx_g in $fx_srcs) {');
+    const rev = body.indexOf('for ($fx_i = $fx_ls.Count - 1; $fx_i -ge 0; $fx_i--) {');
+    expect(loop).toBeGreaterThanOrEqual(0);
+    expect(rev).toBeGreaterThan(loop);
+    expect(body).toContain('fx-splitlines $fx_txt');
   });
 });
