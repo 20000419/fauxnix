@@ -255,15 +255,18 @@ function sliceArgExpr(s: string): string {
 export function varExtraOf(p: WordPart): {
   replace?: { global: boolean; pat: string; repl: string };
   slice?: { offset: string; length?: string };
+  casemap?: { all: boolean; upper: boolean };
 } | undefined {
   if (p.kind !== 'Var') return undefined;
-  if (!p.replace && !p.slice) return undefined;
+  if (!p.replace && !p.slice && !p.casemap) return undefined;
   const extra: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
+    casemap?: { all: boolean; upper: boolean };
   } = {};
   if (p.replace) extra.replace = p.replace;
   if (p.slice) extra.slice = p.slice;
+  if (p.casemap) extra.casemap = p.casemap;
   return extra;
 }
 
@@ -276,8 +279,21 @@ export function varExpr(
   extra?: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
+    casemap?: { all: boolean; upper: boolean };
   },
 ): string {
+  if (extra && extra.casemap) {
+    const c = extra.casemap;
+    return (
+      '(fx-casemap (fx-scalar0 ' +
+      psStr(name) +
+      ') ' +
+      (c.all ? '$true' : '$false') +
+      ' ' +
+      (c.upper ? '$true' : '$false') +
+      ')'
+    );
+  }
   if (extra && extra.replace) {
     const r = extra.replace;
     return (
@@ -2471,6 +2487,7 @@ const WRAP_HELPER_ORDER = [
   'fx-arrslice',
   'fx-casematch',
   'fx-subst',
+  'fx-casemap',
   'fx-slice',
   'fx-winargv',
   'fx-cmdargv',
@@ -2510,6 +2527,7 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-arrslice': ['fx-arrload'],
   'fx-casematch': [],
   'fx-subst': [],
+  'fx-casemap': [],
   'fx-slice': [],
   'fx-winargv': [],
   'fx-cmdargv': ['fx-winargv'],
@@ -2921,6 +2939,21 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $fx_rep = $repl.Replace([string][char]36, ([string][char]36 + [string][char]36))',
       '  if ($all) { return $rx.Replace($s, $fx_rep) }',
       '  return $rx.Replace($s, $fx_rep, 1)',
+      '}',
+    ],
+    'fx-casemap': [
+      'function fx-casemap($s, $all, $upper) {',
+      '  if ($null -eq $s) { return \'\' }',
+      '  $s = [string]$s',
+      '  if ($s.Length -eq 0) { return $s }',
+      '  if ($all) {',
+      '    if ($upper) { return $s.ToUpperInvariant() }',
+      '    return $s.ToLowerInvariant()',
+      '  }',
+      '  $h = $s.Substring(0, 1)',
+      '  $t = $(if ($s.Length -gt 1) { $s.Substring(1) } else { \'\' })',
+      '  if ($upper) { return $h.ToUpperInvariant() + $t }',
+      '  return $h.ToLowerInvariant() + $t',
       '}',
     ],
     'fx-arrslice': [

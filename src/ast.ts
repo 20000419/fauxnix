@@ -150,6 +150,8 @@ export type WordPart =
       length?: boolean;
       /** `${name/pat/str}` (first) / `${name//pat/str}` (global). Pattern is a bash glob. */
       replace?: { global: boolean; pat: string; repl: string };
+      /** `${name^^}` / `${name,,}` (all) and `${name^}` / `${name,}` (first character). No pattern. */
+      casemap?: { all: boolean; upper: boolean };
       /** `${name:offset:length}` scalar substring, or `${name[@]:offset:length}` subarray slice. */
       slice?: { offset: string; length?: string };
     }
