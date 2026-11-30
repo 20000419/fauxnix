@@ -12,6 +12,7 @@ import {
   WhileCommand,
   CaseCommand,
   CaseArm,
+  FunctionCommand,
   ShellCommand,
   Word,
   WordPart,
@@ -55,8 +56,10 @@ const BACKGROUND_MSG =
 const WHILE_UNTIL_MSG =
   'fauxnix: while/until loops are not supported yet. Use `for x in ...; do ...; done` over a known list instead.';
 const CASE_MSG = 'fauxnix: case is not supported yet. Use if/elif/else instead.';
-const FUNCTION_MSG =
-  'fauxnix: functions are not supported yet. Inline the body or repeat the command instead.';
+const FUNCTION_BODY_MSG =
+  'fauxnix: function body must be { ...; }. Subshell bodies (name() (...)), if/for/while/case bodies, and other compound bodies are not supported yet; use a brace group instead.';
+const FUNCTION_PIPE_MSG =
+  'fauxnix: a function definition in a pipeline is not supported; define the function as its own command';
 const IF_IN_PIPELINE_MSG =
   'fauxnix: if in a pipeline is not supported. Run the if as its own list segment instead of piping into it.';
 const FOR_IN_PIPELINE_MSG =
@@ -1083,13 +1086,12 @@ export function parseCommand(input: string): CommandList {
           throw new FauxnixParseError('fauxnix: case in a pipeline is not supported');
         }
         commands.push(parseCase());
-      } else if (kw === 'function') {
-        throw new FauxnixParseError(FUNCTION_MSG);
+      } else if (looksLikeFunctionStart()) {
+        if (commands.length > 0) throw new FauxnixParseError(FUNCTION_PIPE_MSG);
+        commands.push(parseFunction());
+        if (peek().type === 'OP' && peek().op === '|') throw new FauxnixParseError(FUNCTION_PIPE_MSG);
       } else {
         const cmd = parseSimple();
-        if (cmd.kind === 'SimpleCommand' && cmd.name && isFunctionDef(cmd)) {
-          throw new FauxnixParseError(FUNCTION_MSG);
-        }
         commands.push(cmd);
       }
       const t = peek();
@@ -1105,11 +1107,17 @@ export function parseCommand(input: string): CommandList {
     return { kind: 'Pipeline', commands };
   };
 
-  const peekKw = (): string | null => {
+  const peekBare = (): string | null => {
     const t = peek();
     if (t.type !== 'WORD' || !t.parts) return null;
     const s = wordToString(t.parts);
     if (!isUnquotedLiteral(t.parts, s)) return null;
+    return s;
+  };
+
+  const peekKw = (): string | null => {
+    const s = peekBare();
+    if (s === null) return null;
     if (
       s === 'if' ||
       s === 'then' ||
@@ -1152,6 +1160,8 @@ export function parseCommand(input: string): CommandList {
       if (stop.has(';;') && isCaseFallthrough()) break;
       const kw = peekKw();
       if (kw && stop.has(kw)) break;
+      const bare = peekBare();
+      if (bare && stop.has(bare)) break;
       const stopOp = peek();
       if (stopOp.type === 'OP' && stopOp.op && stop.has(stopOp.op)) break;
       if (stopOp.type === 'OP' && stopOp.op === ';;') throwUnexpectedDsemi();
@@ -1165,6 +1175,9 @@ export function parseCommand(input: string): CommandList {
     }
     if (segments.length === 0) {
       if (stop.has(';;')) return { kind: 'CommandList', segments: [] };
+      if (stop.has('}')) {
+        throw new FauxnixParseError("fauxnix: syntax error near unexpected token `}'");
+      }
       throw new FauxnixParseError('fauxnix: empty command');
     }
     return { kind: 'CommandList', segments };
@@ -1645,16 +1658,118 @@ export function parseCommand(input: string): CommandList {
     return null;
   }
 
+  const FN_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+  /** `name`, `name()`, or `name(){` glued the way bash tokenizes `()`. */
+  const splitFnWord = (raw: string): { name: string; parens: boolean; brace: boolean } | null => {
+    let s = raw;
+    let brace = false;
+    if (s.endsWith('{')) {
+      brace = true;
+      s = s.slice(0, -1);
+    }
+    let parens = false;
+    if (s.endsWith('()')) {
+      parens = true;
+      s = s.slice(0, -2);
+    }
+    if (!FN_NAME.test(s)) return null;
+    return { name: s, parens, brace };
+  };
+
+  const looksLikeFunctionStart = (): boolean => {
+    if (peekKw() === 'function') return true;
+    const bare = peekBare();
+    if (bare === null) return false;
+    const head = splitFnWord(bare);
+    if (head && head.parens) return true;
+    if (!head || head.brace) return false;
+    const n = tokens[pos + 1];
+    if (!n || n.type !== 'WORD' || !n.parts) return false;
+    const nxt = wordToString(n.parts);
+    return isUnquotedLiteral(n.parts, nxt) && (nxt === '()' || nxt === '(){');
+  };
+
+  const parseFunction = (): FunctionCommand => {
+    let name = '';
+    let brace = false;
+    if (peekKw() === 'function') {
+      next();
+      const t = next();
+      if (t.type !== 'WORD' || !t.parts) {
+        throw new FauxnixParseError('fauxnix: function expected a name');
+      }
+      const raw = wordToString(t.parts);
+      if (!isUnquotedLiteral(t.parts, raw)) {
+        throw new FauxnixParseError('fauxnix: function name must be an unquoted identifier');
+      }
+      const head = splitFnWord(raw);
+      if (!head) {
+        throw new FauxnixParseError(
+          'fauxnix: function name must be an identifier (letters, digits, underscore, hyphen); `' +
+            raw +
+            "' is not supported",
+        );
+      }
+      name = head.name;
+      brace = head.brace;
+      if (!head.parens && !brace) {
+        const n = peek();
+        if (n.type === 'WORD' && n.parts) {
+          const nxt = wordToString(n.parts);
+          if (isUnquotedLiteral(n.parts, nxt) && (nxt === '()' || nxt === '(){')) {
+            next();
+            brace = nxt === '(){';
+          }
+        }
+      }
+    } else {
+      const t = next();
+      const raw = wordToString(t.parts!);
+      const head = splitFnWord(raw);
+      if (head && head.parens) {
+        name = head.name;
+        brace = head.brace;
+      } else if (head) {
+        name = head.name;
+        const n = next();
+        if (n.type !== 'WORD' || !n.parts) {
+          throw new FauxnixParseError(FUNCTION_BODY_MSG);
+        }
+        const nxt = wordToString(n.parts);
+        if (!isUnquotedLiteral(n.parts, nxt) || (nxt !== '()' && nxt !== '(){')) {
+          throw new FauxnixParseError(FUNCTION_BODY_MSG);
+        }
+        brace = nxt === '(){';
+      } else {
+        throw new FauxnixParseError('fauxnix: function name must be an identifier');
+      }
+    }
+    while (peek().type === 'OP' && peek().op === '\n') next();
+    if (!brace) {
+      if (peekBare() !== '{') throw new FauxnixParseError(FUNCTION_BODY_MSG);
+      next();
+    }
+    if (peekBare() === '}') {
+      throw new FauxnixParseError("fauxnix: syntax error near unexpected token `}'");
+    }
+    const body = parseListUntil(['}']);
+    if (peekBare() !== '}') {
+      throw new FauxnixParseError("fauxnix: expected `}'");
+    }
+    next();
+    if (peek().type === 'OP' && isRedirectOp(peek().op)) {
+      throw new FauxnixParseError(
+        'fauxnix: redirections on a function definition are not supported; redirect the call instead (foo >file)',
+      );
+    }
+    return { kind: 'Function', name, body, redirects: [] };
+  };
+
   return parseList();
 }
 
-function isFunctionDef(cmd: SimpleCommand): boolean {
-  if (!cmd.name) return false;
-  const n = wordToString(cmd.name);
-  if (!isUnquotedLiteral(cmd.name, n)) return false;
-  if (/^[A-Za-z_][A-Za-z0-9_]*\(\)$/.test(n)) return true;
-  return cmd.args.length > 0 && isUnquotedLiteral(cmd.args[0], '()');
-}
+
 
 function isRedirectOp(op: string | undefined): boolean {
   if (!op) return false;

@@ -2978,7 +2978,7 @@ export const specs: CommandSpec[] = [
   {
     names: ['export'],
     options: [
-      { short: 'f', support: 'unsupported', reason: 'shell functions are not supported' },
+      { short: 'f', support: 'unsupported', reason: 'exporting functions (export -f) is not supported; call the function by name' },
       { short: 'n', support: 'unsupported', reason: 'all fauxnix variables live in the session environment' },
       { short: 'p', support: 'unsupported', reason: 'declare-style shell output' },
     ],
@@ -2992,7 +2992,7 @@ export const specs: CommandSpec[] = [
     names: ['unset'],
     options: [
       { short: 'v', support: 'implemented' },
-      { short: 'f', support: 'unsupported', reason: 'shell functions are not supported' },
+      { short: 'f', support: 'unsupported', reason: 'unsetting functions (unset -f) is not supported; redefine the function or start a new session' },
       { short: 'n', support: 'unsupported', reason: 'nameref variables are not supported' },
     ],
     effects: ['write'],
@@ -3081,7 +3081,7 @@ export const specs: CommandSpec[] = [
     names: ['type'],
     options: [
       { short: 'a', support: 'unsupported', reason: 'all matching definitions' },
-      { short: 'f', support: 'unsupported', reason: 'shell functions are not supported' },
+      { short: 'f', support: 'unsupported', reason: 'suppressing function lookup (type -f) is not supported' },
       { short: 'P', support: 'unsupported', reason: 'forced PATH lookup' },
       { short: 'p', support: 'unsupported', reason: 'PATH-only lookup' },
       { short: 't', support: 'unsupported', reason: 'type-name-only output' },

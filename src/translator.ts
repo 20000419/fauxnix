@@ -9,6 +9,7 @@ import {
   ForCommand,
   WhileCommand,
   CaseCommand,
+  FunctionCommand,
   Word,
   WordPart,
   isUnquotedLiteral,
@@ -167,6 +168,10 @@ function assertPureShellCommand(command: ShellCommand): void {
   }
   if (command.kind === 'While') {
     assertPureCommandList(command.test);
+    assertPureCommandList(command.body);
+    return;
+  }
+  if (command.kind === 'Function') {
     assertPureCommandList(command.body);
     return;
   }
@@ -508,8 +513,12 @@ export function setArithHelperPreamble(s: string): void {
 function injectArithHelpers(body: string): string {
   if (!arithHelperPreamble) return body;
   if (!/\bfx-arith\b/.test(body)) return body;
-  if (/function\s+fx-arith\b/.test(body)) return body;
-  return arithHelperPreamble + '\n' + body;
+  if (/function\s+(script:)?fx-arith\b/.test(body)) return body;
+  // script: so a bash function defined in this segment can call the arith
+  // helpers from a later segment. A plain function dies with the scriptblock,
+  // and fx-arith's callees (fx-acomma, …) have to stick around with it.
+  const scoped = arithHelperPreamble.replaceAll('function fx-', 'function script:fx-');
+  return scoped + '\n' + body;
 }
 
 /** PowerShell expression: evaluate `$((…))` via fx-arith; errors are loud, expansion empty. */
@@ -701,14 +710,23 @@ export function translateCmdSub(
   keepNl = false,
   translation: TranslationContext = EXECUTE_TRANSLATION,
 ): string {
-  const inner = translateListInline(parseCommand(cmdText), translation);
+  csubDepth++;
+  let inner: string;
+  try {
+    inner = translateListInline(parseCommand(cmdText), translation);
+  } finally {
+    csubDepth--;
+  }
   // Isolate the substitution's execution status in its generated block, so
   // pipeline stage-slot rewriting also covers save/restore. The caller sees
   // its last result through a separate accumulator: assignment-only commands
   // commit it, while commands such as echo retain their own execution status.
+  // `$script:fx_csub_stop` lets `return` inside a function's $(...) exit the
+  // substitution (bash subshell) without leaving the function. Nested
+  // substitutions save and restore the flag.
   const collected = '$( $fx_cs_output = fx-csub { ' +
-    '$fx_cs_saved = $script:fx_exit; $script:fx_exit = 0; try {\n' + inner +
-    '\n} finally { $script:fx_csub_exit = $script:fx_exit; $script:fx_exit = $fx_cs_saved }' +
+    '$fx_cs_saved = $script:fx_exit; $fx_cs_stop0 = $script:fx_csub_stop; $script:fx_csub_stop = $false; $script:fx_exit = 0; try {\n' + inner +
+    '\n} finally { $script:fx_csub_exit = $script:fx_exit; $script:fx_exit = $fx_cs_saved; $script:fx_csub_stop = $fx_cs_stop0 }' +
     ' }; $fx_prev = [string]$script:fx_csub_exit; $fx_cs_output )';
   if (keepNl) return collected;
   return (
@@ -821,27 +839,54 @@ export function translateSimple(
     );
     body = emptyCmdLines.join('\n');
   } else if (nameLit !== null) {
-    const handler = lookup(nameLit);
-    if (handler && !(nameLit === '[[' && !isUnquotedLiteral(cmd.name, '[['))) {
-      body = handler(cmd.args, { position, hasStdin, translationMode: translation.mode });
+    if (nameLit === 'local') body = translateLocal(cmd);
+    else if (nameLit === 'return') body = translateReturn(cmd);
+    else if (nameLit === 'declare' || nameLit === 'typeset') {
+      body =
+        "[Console]::Error.WriteLine('fauxnix: declare/typeset is not supported (including declare -g and namerefs); use plain assignment, export, or local NAME=value'); $script:fx_exit = 1";
+    } else if (nameLit === 'trap') {
+      body =
+        "[Console]::Error.WriteLine('fauxnix: trap is not supported; branch on the command status with if or || instead'); $script:fx_exit = 1";
     } else {
-      // passthrough: native command (git, node, npm, python, cargo, ...)
-      // via fx-native (Win32 command line + Process). `& name @array` on
-      // PS 5.1 drops empty argv entries and eats embedded quotes.
-      const nameExpr = psStr(nameLit);
-      const invoke = 'fx-native ' + nameExpr + ' $fx_na ' + nativeTerm;
-      body = [
-        '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
-        (hasStdin ? '($input | ' + invoke + ')' : invoke),
-      ].join('\n');
+      const handler = lookup(nameLit);
+      if (handler && !(nameLit === '[[' && !isUnquotedLiteral(cmd.name, '[['))) {
+        // Builtins stay byte-identical. A bash function does not override
+        // them: wrapping every handler with the original argv breaks
+        // normalized-option equality (head -qn2 vs head -q -n2).
+        body = handler(cmd.args, { position, hasStdin, translationMode: translation.mode });
+      } else {
+        // passthrough: native command (git, node, npm, python, cargo, ...)
+        // via fx-native (Win32 command line + Process). `& name @array` on
+        // PS 5.1 drops empty argv entries and eats embedded quotes.
+        // Unknown names may be bash functions defined earlier in the session.
+        const nameExpr = psStr(nameLit);
+        const invoke = 'fx-native ' + nameExpr + ' $fx_na ' + nativeTerm;
+        const inner = [
+          '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
+          (hasStdin ? '($input | ' + invoke + ')' : invoke),
+        ].join('\n');
+        body = wrapFunctionDispatch(nameLit, cmd.args, inner, hasStdin);
+      }
     }
   } else {
-    // dynamic command name — evaluate it
+    // dynamic command name — evaluate it, then prefer a bash function
     const nameExpr = exprOfWord(cmd.name);
-    const invoke = 'fx-native (' + nameExpr + ') $fx_na ' + nativeTerm;
+    const invoke = 'fx-native $fx_dn $fx_na ' + nativeTerm;
+    const fnCall = hasStdin
+      ? '$fx_in = @($input); if ($fx_in.Count -gt 0) { [Console]::Error.WriteLine(' +
+        psStr(
+          'fauxnix: function calls in a pipeline are not supported yet; call the function as its own command instead',
+        ) +
+        '); $script:fx_exit = 1 } else { fx-fncall $global:fx_fnmap[$fx_dn] $fx_na }'
+      : 'fx-fncall $global:fx_fnmap[$fx_dn] $fx_na';
     body = [
       '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
-      (hasStdin ? '($input | ' + invoke + ')' : invoke),
+      '$fx_dn = [string](' + nameExpr + ')',
+      'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_dn)) {',
+      '  ' + fnCall,
+      '} else {',
+      '  ' + (hasStdin ? '($input | ' + invoke + ')' : invoke),
+      '}',
     ].join('\n');
   }
 
@@ -1215,6 +1260,9 @@ function translateListInline(
     } else {
       chunks.push(snapshot + '\n$script:fx_exit = 0\n' + body);
     }
+    // `return` inside $(...) sets this flag; leaving the scriptblock is the
+    // bash subshell exit. Omitted outside command substitutions.
+    if (csubDepth > 0) chunks.push('if ($script:fx_csub_stop) { return }');
   });
   return chunks.join('\n');
 }
@@ -1377,6 +1425,199 @@ function rejectNonLastFdRedirects(commands: ShellCommand[]): void {
 
 /** Loop-control translation depth: >0 while translating for/while bodies. */
 let loopDepth = 0;
+/** >0 while translating a bash function body. */
+let fnDepth = 0;
+/** >0 while translating a multi-command pipeline (each stage is its own subshell in bash). */
+let pipelineDepth = 0;
+/** >0 while translating a $(...) body. */
+let csubDepth = 0;
+
+/** Case-sensitive PowerShell function name for a bash function. */
+function bashFnPsName(name: string): string {
+  const b64 = Buffer.from(name, 'utf8')
+    .toString('base64')
+    .replace(/=+$/g, '')
+    .replace(/\+/g, 'p')
+    .replace(/\//g, 's');
+  return 'fx-fn-' + b64;
+}
+
+/**
+ * Call a bash function when one is registered; otherwise run `inner` unchanged
+ * (no extra indent — snapshot tests match handler text).
+ * A function in a pipeline fails loud: bash would give it the stage's stdin,
+ * and dropping that stdin would be a silent behavior change.
+ */
+function wrapFunctionDispatch(nameLit: string, args: Word[], inner: string, hasStdin: boolean): string {
+  const psName = bashFnPsName(nameLit);
+  const call = 'fx-fncall ' + psStr(psName) + ' ([object[]](' + argListExpr(args) + '))';
+  const guard =
+    'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey(' + psStr(nameLit) + ')) {\n';
+  const fnBranch = hasStdin
+    ? '$fx_in = @($input)\n' +
+      'if ($fx_in.Count -gt 0) { [Console]::Error.WriteLine(' +
+      psStr(
+        'fauxnix: function calls in a pipeline are not supported yet; call the function as its own command instead',
+      ) +
+      '); $script:fx_exit = 1 } else { ' +
+      call +
+      ' }\n'
+    : call + '\n';
+  return guard + fnBranch + '} else {\n' + inner + '\n}';
+}
+
+function splitLocalAssign(w: Word): { name: string; value: Word | null } | null {
+  let name = '';
+  for (let i = 0; i < w.length; i++) {
+    const p = w[i];
+    if ((p.kind !== 'Text' && p.kind !== 'SingleQuoted') || (p.kind === 'Text' && p.escaped)) return null;
+    const eq = p.text.indexOf('=');
+    if (eq < 0) {
+      name += p.text;
+      continue;
+    }
+    name += p.text.slice(0, eq);
+    const value: Word = [];
+    const tail = p.text.slice(eq + 1);
+    if (tail) value.push({ kind: p.kind, text: tail });
+    value.push(...w.slice(i + 1));
+    return { name, value };
+  }
+  return { name, value: null };
+}
+
+function translateLocal(cmd: SimpleCommand): string {
+  if (pipelineDepth > 0) {
+    throw new FauxnixParseError(
+      'fauxnix: local in a pipeline is not supported (bash runs the stage in a subshell); move local before the pipe',
+    );
+  }
+  if (csubDepth > 0) {
+    throw new FauxnixParseError(
+      'fauxnix: local inside $(...) is not supported (bash runs it in a subshell); declare local outside the substitution',
+    );
+  }
+  if (cmd.args.length === 0) {
+    return [
+      'if ($null -eq $global:fx_lframes -or $global:fx_lframes.Count -lt 1) {',
+      "  [Console]::Error.WriteLine('bash: local: can only be used in a function')",
+      '  $script:fx_exit = 1',
+      '} else { $script:fx_exit = 0 }',
+    ].join('\n');
+  }
+  for (const w of cmd.args) {
+    const lit = literalOfWord(w);
+    if (lit !== null && (lit.startsWith('-') || lit === '--')) {
+      return (
+        "[Console]::Error.WriteLine('fauxnix: local options and namerefs (local -n/-a/-i/-x) are not supported; use plain local NAME[=value]. declare -g is not supported.'); $script:fx_exit = 1"
+      );
+    }
+  }
+  const lines = ['$script:fx_exit = 0', '$fx_lbad = $false'];
+  for (const w of cmd.args) {
+    const sp = splitLocalAssign(w);
+    if (!sp || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(sp.name)) {
+      const shown = literalOfWord(w) ?? wordToString(w);
+      lines.push(
+        '[Console]::Error.WriteLine(' + psStr("bash: local: `" + shown + "': not a valid identifier") + ')',
+      );
+      lines.push('$fx_lbad = $true');
+      continue;
+    }
+    if (sp.value === null) {
+      lines.push('fx-local ' + psStr(sp.name) + " $false ''");
+    } else {
+      const val = sp.value.length === 0 ? "''" : exprOfWord(sp.value, { preserveCmdSub: true });
+      lines.push('fx-local ' + psStr(sp.name) + ' $true (' + val + ')');
+    }
+    lines.push('if ($script:fx_exit -ne 0) { $fx_lbad = $true }');
+  }
+  lines.push('if ($fx_lbad) { $script:fx_exit = 1 }');
+  return lines.join('\n');
+}
+
+function returnLeave(inPipe: boolean, inCsub: boolean): string {
+  if (inPipe) return 'return';
+  if (inCsub) return '$script:fx_csub_stop = $true';
+  return "throw 'FAUXNIX_RETURN'";
+}
+
+/** Status assignment for `return` / `return N` while a function is active. */
+function returnStatusStmt(arg: Word | undefined, inPipe: boolean): string {
+  if (!arg) {
+    if (inPipe) return '$script:fx_exit = 0';
+    return 'try { $script:fx_exit = [int]$fx_prev } catch { $script:fx_exit = 0 }';
+  }
+  const lit = literalOfWord(arg);
+  if (lit !== null && /^-?\d+$/.test(lit)) {
+    let n = parseInt(lit, 10) % 256;
+    if (n < 0) n += 256;
+    return '$script:fx_exit = ' + String(n);
+  }
+  if (lit !== null) {
+    return (
+      '[Console]::Error.WriteLine(' +
+      psStr('bash: return: ' + lit + ': numeric argument required') +
+      '); $script:fx_exit = 2'
+    );
+  }
+  return [
+    '$fx_ret = ' + exprOfWord(arg),
+    "if ($fx_ret -notmatch '^-?[0-9]+$') { [Console]::Error.WriteLine('bash: return: ' + [string]$fx_ret + ': numeric argument required'); $script:fx_exit = 2 }",
+    'else { $fx_rn = [int]$fx_ret % 256; if ($fx_rn -lt 0) { $fx_rn += 256 }; $script:fx_exit = $fx_rn }',
+  ].join('\n');
+}
+
+function translateReturn(cmd: SimpleCommand): string {
+  const inFn = fnDepth > 0;
+  const inCsub = csubDepth > 0 && pipelineDepth === 0;
+  const inPipeAny = pipelineDepth > 0;
+  if (!inFn) {
+    return (
+      '[Console]::Error.WriteLine(' +
+      psStr("bash: return: can only `return' from a function or sourced script") +
+      '); $script:fx_exit = 2'
+    );
+  }
+  // A pipeline stage is its own subshell, even inside $(...). Prefer that
+  // over exiting the whole substitution or the function.
+  if (cmd.args.length > 1) {
+    return (
+      "[Console]::Error.WriteLine('bash: return: too many arguments'); $script:fx_exit = 1\n" +
+      returnLeave(inPipeAny, !inPipeAny && inCsub)
+    );
+  }
+  const status = returnStatusStmt(cmd.args[0], inPipeAny);
+  if (inPipeAny) return status + '\nreturn';
+  if (inCsub) return status + '\n$script:fx_csub_stop = $true';
+  return status + "\nthrow 'FAUXNIX_RETURN'";
+}
+
+function translateFunction(cmd: FunctionCommand, translation: TranslationContext): string {
+  const psName = bashFnPsName(cmd.name);
+  const key = psStr(cmd.name);
+  fnDepth++;
+  let body: string;
+  try {
+    body = translateListInline(cmd.body, translation);
+  } finally {
+    fnDepth--;
+  }
+  const indented = body
+    .split('\n')
+    .map((l) => (l ? '  ' + l : l))
+    .join('\n');
+  return [
+    'if ($null -eq $global:fx_fnmap) {',
+    '  $global:fx_fnmap = [System.Collections.Generic.Dictionary[string,string]]::new([System.StringComparer]::Ordinal)',
+    '}',
+    '$global:fx_fnmap[' + key + "] = '" + psName + "'",
+    'function global:' + psName + ' {',
+    indented,
+    '}',
+    '$script:fx_exit = 0',
+  ].join('\n');
+}
 
 function withLoopBody<T>(emit: () => T): T {
   loopDepth++;
@@ -1422,7 +1663,7 @@ function translateLoopControl(c: SimpleCommand, inPipeline: boolean): string {
 }
 
 export function translatePipelineBody(p: {
-  commands: Array<SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand>;
+  commands: ShellCommand[];
 }, translation: TranslationContext = EXECUTE_TRANSLATION): PipelineParts {
   if (translation.mode === 'pure') {
     for (const command of p.commands) assertPureShellCommand(command);
@@ -1438,6 +1679,9 @@ export function translatePipelineBody(p: {
   // command substitutions cannot reuse it.
   const pipelineId = p.commands.length > 1 ? pipelineSeq++ : -1;
   const bodies: string[] = [];
+  const piped = p.commands.length > 1;
+  if (piped) pipelineDepth++;
+  try {
   for (let i = 0; i < p.commands.length; i++) {
     const c = p.commands[i];
     const hasStdin = i > 0 || c.redirects.some((r) => r.op === '<' || r.op === '<<');
@@ -1447,8 +1691,12 @@ export function translatePipelineBody(p: {
     else if (c.kind === 'For') bodies.push(translateFor(c, translation));
     else if (c.kind === 'While') bodies.push(translateWhile(c, translation));
     else if (c.kind === 'Case') bodies.push(translateCase(c, translation));
+    else if (c.kind === 'Function') bodies.push(translateFunction(c, translation));
     else if (isLoopControl(c)) bodies.push(translateLoopControl(c, p.commands.length > 1));
     else bodies.push(translateSimple(c, position, hasStdin, translation));
+  }
+  } finally {
+    if (piped) pipelineDepth--;
   }
 
   if (bodies.length === 1) {
@@ -1607,6 +1855,11 @@ export function translateCommandList(
       );
     }
     const { defs, call } = translatePipelineBody(seg.pipeline, translation);
+    if (seg.background && cmds.some((c) => c.kind === 'Function')) {
+      throw new FauxnixParseError(
+        'fauxnix: defining a function in the background is not supported; define it in the foreground',
+      );
+    }
     if (seg.background && (heredocRedirects.length || stdinRedirects.length)) {
       throw new FauxnixParseError(
         'fauxnix: a background command (cmd &) has no stdin; drop the heredoc/< feed or run in the foreground',
@@ -1732,6 +1985,14 @@ const WRAP_HELPER_ORDER = [
   'fx-cmdargv',
   'fx-native',
   'fx-posix',
+  'fx-varsnap',
+  'fx-varset',
+  'fx-varunset',
+  'fx-varrestore',
+  'fx-pospush',
+  'fx-pospop',
+  'fx-local',
+  'fx-fncall',
 ] as const;
 
 type WrapHelper = (typeof WRAP_HELPER_ORDER)[number];
@@ -1762,6 +2023,14 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-cmdargv': ['fx-winargv'],
   'fx-native': ['fx-cmdargv'],
   'fx-posix': [],
+  'fx-varsnap': ['fx-arrpackget'],
+  'fx-varset': ['fx-arrdrop', 'fx-svenc'],
+  'fx-varunset': ['fx-arrdrop'],
+  'fx-varrestore': ['fx-arrpackset'],
+  'fx-pospush': ['fx-svenc', 'fx-posset'],
+  'fx-pospop': ['fx-svdec'],
+  'fx-local': ['fx-varsnap', 'fx-varset', 'fx-varunset'],
+  'fx-fncall': ['fx-pospush', 'fx-pospop', 'fx-varrestore'],
 };
 
 /** Helpers the body calls that wrapScript still has to emit (not already defined there). */
@@ -2353,6 +2622,178 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  } finally {',
       '    try { $p.Close() } catch {}',
       '    if ($null -ne $fx_no) { Remove-Item -LiteralPath $fx_no -Force -ErrorAction SilentlyContinue }',
+      '  }',
+      '}',
+    ],
+    'fx-varsnap': [
+      'function fx-varsnap($n) {',
+      '  $n = [string]$n',
+      '  $has = $false',
+      "  $val = ''",
+      "  if (Test-Path -LiteralPath ('Env:\\' + $n)) {",
+      '    $has = $true',
+      "    $val = [string](Get-Item -LiteralPath ('Env:\\' + $n)).Value",
+      '  }',
+      '  $exp = $false',
+      "  if (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ceq $n }).Count -gt 0) { $exp = $true }",
+      '  $uns = $false',
+      "  if (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ceq $n }).Count -gt 0) { $uns = $true }",
+      '  $pack = fx-arrpackget $n',
+      '  $hasSv = $false',
+      "  $sv = ''",
+      '  foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) {',
+      '    $fx_eq = $fx_pair.IndexOf([char]61)',
+      '    if ($fx_eq -lt 1) { continue }',
+      '    if ($fx_pair.Substring(0, $fx_eq) -ceq $n) { $hasSv = $true; $sv = $fx_pair.Substring($fx_eq + 1); break }',
+      '  }',
+      '  $rec = @{ n = $n; has = $has; val = $val; exp = $exp; uns = $uns; pack = $pack; hasSv = $hasSv; sv = $sv }',
+      '  Write-Output -NoEnumerate $rec',
+      '}',
+    ],
+    'fx-varset': [
+      'function fx-varset($n, $v) {',
+      '  $n = [string]$n',
+      '  $v = [string]$v',
+      "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $v",
+      '  fx-arrdrop $n',
+      "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
+      "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
+      '  $fx_sv = @()',
+      '  foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) {',
+      '    $fx_eq = $fx_pair.IndexOf([char]61)',
+      '    if ($fx_eq -lt 1) { continue }',
+      '    if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair }',
+      '  }',
+      "  $fx_sv += ($n + [string][char]61 + (fx-svenc $v))",
+      '  $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
+      '}',
+    ],
+    'fx-varunset': [
+      'function fx-varunset($n) {',
+      '  $n = [string]$n',
+      "  Remove-Item -LiteralPath ('Env:\\' + $n) -ErrorAction SilentlyContinue",
+      "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
+      "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
+      '  fx-arrdrop $n',
+      '  $fx_sv = @()',
+      '  foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) {',
+      '    $fx_eq = $fx_pair.IndexOf([char]61)',
+      '    if ($fx_eq -lt 1) { continue }',
+      '    if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair }',
+      '  }',
+      '  $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
+      '}',
+    ],
+    'fx-varrestore': [
+      'function fx-varrestore($rec) {',
+      "  $n = [string]$rec['n']",
+      "  $p = 'Env:\\' + $n",
+      "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) }",
+      '  else { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }',
+      "  if ($rec['exp']) {",
+      "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
+      '  } else {',
+      "    $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
+      '  }',
+      "  if ($rec['uns']) {",
+      "    $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
+      '  } else {',
+      "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
+      '  }',
+      '  $fx_sv = @()',
+      '  foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) {',
+      '    $fx_eq = $fx_pair.IndexOf([char]61)',
+      '    if ($fx_eq -lt 1) { continue }',
+      '    if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair }',
+      '  }',
+      "  if ($rec['hasSv']) { $fx_sv += ($n + [string][char]61 + [string]$rec['sv']) }",
+      '  $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
+      "  fx-arrpackset $n $rec['pack']",
+      '}',
+    ],
+    'fx-pospush': [
+      'function fx-pospush($vals) {',
+      "  $saved = ''",
+      '  if ($null -ne $env:FAUXNIX_POS) { $saved = [string]$env:FAUXNIX_POS }',
+      '  $enc = fx-svenc $saved',
+      "  if ($null -eq $env:FAUXNIX_POS_STACK -or [string]$env:FAUXNIX_POS_STACK -eq '') {",
+      '    $env:FAUXNIX_POS_STACK = $enc',
+      '  } else {',
+      '    $env:FAUXNIX_POS_STACK = $enc + [string][char]10 + [string]$env:FAUXNIX_POS_STACK',
+      '  }',
+      '  if ($null -eq $vals) { $vals = @() } else { $vals = @($vals) }',
+      '  fx-posset $vals',
+      '}',
+    ],
+    'fx-pospop': [
+      'function fx-pospop {',
+      "  $stack = ''",
+      '  if ($null -ne $env:FAUXNIX_POS_STACK) { $stack = [string]$env:FAUXNIX_POS_STACK }',
+      '  $nl = $stack.IndexOf([char]10)',
+      '  $top = $stack',
+      "  $rest = ''",
+      '  if ($nl -ge 0) {',
+      '    $top = $stack.Substring(0, $nl)',
+      '    $rest = $stack.Substring($nl + 1)',
+      '  }',
+      "  if ($rest -eq '') {",
+      "    Remove-Item -LiteralPath 'Env:\\FAUXNIX_POS_STACK' -ErrorAction SilentlyContinue",
+      '  } else {',
+      '    $env:FAUXNIX_POS_STACK = $rest',
+      '  }',
+      '  $env:FAUXNIX_POS = fx-svdec $top',
+      '}',
+    ],
+    'fx-local': [
+      'function fx-local($name, $hasValue, $value) {',
+      '  $name = [string]$name',
+      '  if ($null -eq $global:fx_lframes -or $global:fx_lframes.Count -lt 1) {',
+      "    [Console]::Error.WriteLine('bash: local: can only be used in a function')",
+      '    $script:fx_exit = 1',
+      '    return',
+      '  }',
+      "  if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {",
+      "    [Console]::Error.WriteLine(('bash: local: ' + [char]96 + $name + [char]39 + ': not a valid identifier'))",
+      '    $script:fx_exit = 1',
+      '    return',
+      '  }',
+      '  $fx_fr = $global:fx_lframes[$global:fx_lframes.Count - 1]',
+      '  $fx_found = $false',
+      '  foreach ($fx_rec in $fx_fr) {',
+      "    if ([string]$fx_rec['n'] -ceq $name) { $fx_found = $true; break }",
+      '  }',
+      '  if (-not $fx_found) {',
+      '    $fx_snap = fx-varsnap $name',
+      '    [void]$fx_fr.Add($fx_snap)',
+      '    if (-not $hasValue) { fx-varunset $name; $script:fx_exit = 0; return }',
+      '  }',
+      '  if ($hasValue) { fx-varset $name ([string]$value) }',
+      '  $script:fx_exit = 0',
+      '}',
+    ],
+    'fx-fncall': [
+      'function fx-fncall($fn, $argv) {',
+      '  if ($null -eq $argv) { $argv = @() } else { $argv = @($argv) }',
+      '  fx-pospush $argv',
+      '  if ($null -eq $global:fx_lframes) {',
+      '    $global:fx_lframes = New-Object System.Collections.Generic.List[object]',
+      '  }',
+      '  $fx_frame = New-Object System.Collections.Generic.List[object]',
+      '  [void]$global:fx_lframes.Add($fx_frame)',
+      '  try {',
+      '    try { & $fn }',
+      '    catch {',
+      '      $fx_m = [string]$_.Exception.Message',
+      "      if ($fx_m -ne 'FAUXNIX_RETURN') { throw }",
+      '    }',
+      '  } finally {',
+      '    if ($null -ne $global:fx_lframes -and $global:fx_lframes.Count -gt 0) {',
+      '      $fx_i = $global:fx_lframes.Count - 1',
+      '      $fx_fr = $global:fx_lframes[$fx_i]',
+      '      for ($fx_j = $fx_fr.Count - 1; $fx_j -ge 0; $fx_j--) { fx-varrestore $fx_fr[$fx_j] }',
+      '      $global:fx_lframes.RemoveAt($fx_i)',
+      '    }',
+      '    fx-pospop',
       '  }',
       '}',
     ],
