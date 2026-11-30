@@ -1280,14 +1280,22 @@ type AExpr =
   | { k: 'matchre'; re: string; neg: boolean; lhs: AExpr | null }
   | { k: 'bin'; op: string; l: AExpr; r: AExpr }
   | { k: 'un'; op: string; e: AExpr }
-  | { k: 'call'; fn: string; args: AExpr[] };
+  | { k: 'call'; fn: string; args: AExpr[] }
+  | { k: 'tern'; c: AExpr; t: AExpr; f: AExpr }
+  | { k: 'preinc'; name: string; delta: number }
+  | { k: 'postinc'; name: string; delta: number };
 
 type AStmt =
   | { k: 'print'; args: AExpr[] }
   | { k: 'printf'; fmt: string; args: AExpr[] }
   | { k: 'assign'; name: string; op: string; e: AExpr }
   | { k: 'fieldassign'; index: number; e: AExpr }
-  | { k: 'exit'; code: AExpr | null };
+  | { k: 'exit'; code: AExpr | null }
+  | { k: 'if'; cond: AExpr; then: AStmt[]; else: AStmt[] | null }
+  | { k: 'while'; cond: AExpr; body: AStmt[] }
+  | { k: 'cfor'; init: AStmt | null; cond: AExpr | null; step: AStmt | null; body: AStmt[] }
+  | { k: 'block'; body: AStmt[] }
+  | { k: 'side'; e: AExpr };
 
 interface AwkItem {
   pat: AExpr | null;
@@ -1307,6 +1315,30 @@ const AWK_UNSUPPORTED_FNS = [
   'sprintf', 'system', 'index', 'split', 'sub', 'gsub', 'match',
   'and', 'or', 'xor', 'compl', 'lshift', 'rshift', 'fflush', 'getline',
 ];
+
+function awkUnsupportedFn(name: string): string {
+  return (
+    'fauxnix: awk ' +
+    name +
+    ' is not supported yet; rewrite it with print, printf, substr, tolower, toupper, or length instead'
+  );
+}
+
+function awkSomeStmt(stmts: AStmt[], pred: (st: AStmt) => boolean): boolean {
+  for (const st of stmts) {
+    if (pred(st)) return true;
+    if (st.k === 'if') {
+      if (awkSomeStmt(st.then, pred) || (st.else !== null && awkSomeStmt(st.else, pred))) return true;
+    } else if (st.k === 'while' || st.k === 'cfor' || st.k === 'block') {
+      if (awkSomeStmt(st.body, pred)) return true;
+    }
+  }
+  return false;
+}
+
+function awkStmtCanExit(st: AStmt): boolean {
+  return awkSomeStmt([st], (s) => s.k === 'exit');
+}
 
 class AwkParser {
   private s: string;
@@ -1342,6 +1374,11 @@ class AwkParser {
     const items: AwkItem[] = [];
     this.wsSemi();
     while (this.i < this.s.length) {
+      if (this.atWord('function')) {
+        throw new FauxnixParseError(
+          'fauxnix: awk user functions are not supported yet; inline the body instead',
+        );
+      }
       if (this.atWord('BEGIN')) {
         this.i += 5;
         begin.push(...this.parseAction());
@@ -1354,7 +1391,9 @@ class AwkParser {
         const pat = this.parseExpr();
         this.ws();
         if (this.s[this.i] === ',') {
-          throw new FauxnixParseError('fauxnix: awk range patterns are not supported yet');
+          throw new FauxnixParseError(
+            'fauxnix: awk range patterns are not supported yet; use a flag variable (seen && cond) instead',
+          );
         }
         if (this.s[this.i] === '{') {
           items.push({ pat, act: this.parseAction() });
@@ -1386,12 +1425,179 @@ class AwkParser {
     return stmts;
   }
 
+  private expect(ch: string, what: string): void {
+    this.ws();
+    if (this.s[this.i] !== ch) {
+      throw new FauxnixParseError('fauxnix: awk expected ' + ch + ' ' + what);
+    }
+    this.i++;
+  }
+
+  /** Spaces and tabs only — a newline can end a statement, so postfix ++ must not cross it. */
+  private skipHSpace(): void {
+    while (this.i < this.s.length && (this.s[this.i] === ' ' || this.s[this.i] === '\t')) this.i++;
+  }
+
+  private parseIncName(): string {
+    this.ws();
+    const m = this.s.slice(this.i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if (!m) {
+      throw new FauxnixParseError(
+        'fauxnix: awk ++/-- requires a variable; use name = name + 1 instead',
+      );
+    }
+    const name = m[0];
+    if (name === 'NR' || name === 'NF') {
+      throw new FauxnixParseError(
+        'fauxnix: awk ++/-- on ' + name + ' is not supported yet; use ' + name + ' = ' + name + ' + 1 instead',
+      );
+    }
+    this.i += name.length;
+    this.vars.add(name);
+    return name;
+  }
+
+  private parseControlledBody(): AStmt[] {
+    this.ws();
+    if (this.s[this.i] === '{') return this.parseAction();
+    if (this.s[this.i] === ';') {
+      this.i++;
+      return [];
+    }
+    return [this.parseStmt()];
+  }
+
+  /** Semicolons and newlines may sit between the then-statement and else, as in gawk. */
+  private lookElse(): boolean {
+    const save = this.i;
+    while (this.i < this.s.length && ' \t\r\n;'.includes(this.s[this.i])) this.i++;
+    if (this.atWord('else')) {
+      this.i += 4;
+      return true;
+    }
+    this.i = save;
+    return false;
+  }
+
+  private parseIf(): AStmt {
+    this.expect('(', 'after if');
+    const cond = this.parseExpr();
+    this.expect(')', 'after if condition');
+    const then = this.parseControlledBody();
+    const els = this.lookElse() ? this.parseControlledBody() : null;
+    return { k: 'if', cond, then, else: els };
+  }
+
+  private parseWhile(): AStmt {
+    this.expect('(', 'after while');
+    const cond = this.parseExpr();
+    this.expect(')', 'after while condition');
+    return { k: 'while', cond, body: this.parseControlledBody() };
+  }
+
+  private parseForSide(): AStmt {
+    this.ws();
+    if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
+      const delta = this.s[this.i] === '+' ? 1 : -1;
+      this.i += 2;
+      const name = this.parseIncName();
+      return { k: 'side', e: { k: 'preinc', name, delta } };
+    }
+    if (!/[A-Za-z_]/.test(this.s[this.i] ?? '')) {
+      throw new FauxnixParseError(
+        'fauxnix: awk for-loop clause must be an assignment or ++/--; other clauses are not supported yet',
+      );
+    }
+    const name = this.parseIncName();
+    this.ws();
+    if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
+      const delta = this.s[this.i] === '+' ? 1 : -1;
+      this.i += 2;
+      return { k: 'side', e: { k: 'postinc', name, delta } };
+    }
+    const opMatch = this.s.slice(this.i).match(/^(==|\+=|-=|\*=|\/=|%=|=)/);
+    if (!opMatch || opMatch[1] === '==') {
+      throw new FauxnixParseError(
+        'fauxnix: awk for-loop clause must be an assignment or ++/--; other clauses are not supported yet',
+      );
+    }
+    this.i += opMatch[1].length;
+    const e = this.parseExpr();
+    this.vars.add(name);
+    return { k: 'assign', name, op: opMatch[1], e };
+  }
+
+  /** Optional side effect, then the terminating `;` or `)`. */
+  private parseForClause(term: string): AStmt | null {
+    this.ws();
+    if (this.s[this.i] === term) {
+      this.i++;
+      return null;
+    }
+    const stmt = this.parseForSide();
+    this.ws();
+    if (this.s[this.i] !== term) {
+      throw new FauxnixParseError(
+        "fauxnix: awk for-loop expected '" + term + "' after a clause; only assignment and ++/-- are supported",
+      );
+    }
+    this.i++;
+    return stmt;
+  }
+
+  private parseFor(): AStmt {
+    this.expect('(', 'after for');
+    this.ws();
+    if (/[A-Za-z_]/.test(this.s[this.i] ?? '')) {
+      const m = this.s.slice(this.i).match(/^[A-Za-z_][A-Za-z0-9_]*/)!;
+      let j = this.i + m[0].length;
+      while (j < this.s.length && ' \t\r\n'.includes(this.s[j])) j++;
+      if (this.s.startsWith('in', j) && (j + 2 >= this.s.length || !/[A-Za-z0-9_]/.test(this.s[j + 2]))) {
+        throw new FauxnixParseError(
+          'fauxnix: awk for-in is not supported yet; use a C-style for (i=0; i<n; i++) instead',
+        );
+      }
+    }
+    const init = this.parseForClause(';');
+    this.ws();
+    let cond: AExpr | null = null;
+    if (this.s[this.i] === ';') {
+      this.i++;
+    } else {
+      cond = this.parseExpr();
+      this.expect(';', 'after the for condition');
+    }
+    const step = this.parseForClause(')');
+    return { k: 'cfor', init, cond, step, body: this.parseControlledBody() };
+  }
+
   private parseStmt(): AStmt {
     this.ws();
     const c = this.s[this.i];
     if (c === undefined) throw new FauxnixParseError('fauxnix: awk unexpected end of program');
     if (c === '{') {
-      throw new FauxnixParseError('fauxnix: awk nested blocks are not supported yet');
+      return { k: 'block', body: this.parseAction() };
+    }
+    if (this.atWord('if')) {
+      this.i += 2;
+      return this.parseIf();
+    }
+    if (this.atWord('while')) {
+      this.i += 5;
+      return this.parseWhile();
+    }
+    if (this.atWord('for')) {
+      this.i += 3;
+      return this.parseFor();
+    }
+    if (this.atWord('else')) {
+      throw new FauxnixParseError('fauxnix: awk else without a matching if');
+    }
+    if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
+      const delta = this.s[this.i] === '+' ? 1 : -1;
+      this.i += 2;
+      const name = this.parseIncName();
+      return { k: 'side', e: { k: 'preinc', name, delta } };
     }
     if (c === '$') {
       const assignment = this.s.slice(this.i).match(/^\$([1-9]\d*)\s*=(?!=)/);
@@ -1452,13 +1658,18 @@ class AwkParser {
       }
       return { k: 'exit', code };
     }
-    for (const kw of [
-      'if', 'for', 'while', 'do', 'next', 'getline', 'delete',
-      'break', 'continue', 'function', 'return',
-    ]) {
-      if (this.atWord(kw)) {
-        throw new FauxnixParseError('fauxnix: awk ' + kw + ' is not supported yet');
-      }
+    const rejected: Record<string, string> = {
+      do: 'fauxnix: awk do-while is not supported yet; use while instead',
+      next: 'fauxnix: awk next is not supported yet; guard the rest of the action with if instead',
+      getline: 'fauxnix: awk getline is not supported yet; read fields from the current record instead',
+      delete: 'fauxnix: awk delete is not supported yet; arrays are not supported, so use a scalar variable instead',
+      break: 'fauxnix: awk break is not supported yet; invert the loop condition or exit instead',
+      continue: 'fauxnix: awk continue is not supported yet; wrap the rest of the body in if instead',
+      function: 'fauxnix: awk user functions are not supported yet; inline the body instead',
+      return: 'fauxnix: awk return is not supported yet; inline the body instead',
+    };
+    for (const kw of Object.keys(rejected)) {
+      if (this.atWord(kw)) throw new FauxnixParseError(rejected[kw]);
     }
     if (/[A-Za-z_]/.test(c)) {
       const m = this.s.slice(this.i).match(/^[A-Za-z_][A-Za-z0-9_]*/)!;
@@ -1467,10 +1678,23 @@ class AwkParser {
       this.ws();
       const rest = this.s.slice(this.i);
       if (rest.startsWith('[')) {
-        throw new FauxnixParseError('fauxnix: awk arrays are not supported yet');
+        throw new FauxnixParseError(
+          'fauxnix: awk arrays are not supported yet; use scalar variables instead',
+        );
+      }
+      if (AWK_UNSUPPORTED_FNS.includes(name)) {
+        throw new FauxnixParseError(awkUnsupportedFn(name));
+      }
+      if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
+        const delta = this.s[this.i] === '+' ? 1 : -1;
+        this.i += 2;
+        this.vars.add(name);
+        return { k: 'side', e: { k: 'postinc', name, delta } };
       }
       if (rest.startsWith('(')) {
-        throw new FauxnixParseError('fauxnix: awk user functions are not supported yet');
+        throw new FauxnixParseError(
+          'fauxnix: awk user functions are not supported yet; inline the body instead',
+        );
       }
       const opMatch = rest.match(/^(==|\+=|-=|\*=|\/=|%=|=)/);
       if (!opMatch || opMatch[1] === '==') {
@@ -1500,8 +1724,17 @@ class AwkParser {
       l = { k: 'bin', op: '||', l, r };
       this.ws();
     }
+    // ?: is right-associative and looser than ||, matching gawk.
     if (this.s[this.i] === '?') {
-      throw new FauxnixParseError('fauxnix: awk ?: is not supported yet');
+      this.i++;
+      const t = this.parseExpr();
+      this.ws();
+      if (this.s[this.i] !== ':') {
+        throw new FauxnixParseError("fauxnix: awk ternary is missing ':'");
+      }
+      this.i++;
+      const f = this.parseExpr();
+      return { k: 'tern', c: l, t, f };
     }
     return l;
   }
@@ -1549,6 +1782,11 @@ class AwkParser {
     let l = this.parseAdd();
     for (;;) {
       this.ws();
+      if (this.atWord('in')) {
+        throw new FauxnixParseError(
+          'fauxnix: awk arrays are not supported yet; use scalar variables instead',
+        );
+      }
       const c = this.s[this.i];
       if (
         c !== undefined &&
@@ -1594,6 +1832,12 @@ class AwkParser {
 
   private parseUnary(): AExpr {
     this.ws();
+    if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
+      const delta = this.s[this.i] === '+' ? 1 : -1;
+      this.i += 2;
+      const name = this.parseIncName();
+      return { k: 'preinc', name, delta };
+    }
     const c = this.s[this.i];
     if (c === '!' && this.s[this.i + 1] !== '=') {
       this.i++;
@@ -1607,7 +1851,25 @@ class AwkParser {
       this.i++;
       return { k: 'un', op: '+', e: this.parseUnary() };
     }
-    return this.parsePrimary();
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): AExpr {
+    const e = this.parsePrimary();
+    const save = this.i;
+    this.skipHSpace();
+    if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
+      if (e.k !== 'var') {
+        throw new FauxnixParseError(
+          'fauxnix: awk ++/-- on non-variables is not supported yet; use name = name + 1 instead',
+        );
+      }
+      const delta = this.s[this.i] === '+' ? 1 : -1;
+      this.i += 2;
+      return { k: 'postinc', name: e.name, delta };
+    }
+    this.i = save;
+    return e;
   }
 
   private parsePrimary(): AExpr {
@@ -1741,7 +2003,13 @@ class AwkParser {
         return { k: 'call', fn: name, args };
       }
       if (AWK_UNSUPPORTED_FNS.includes(name)) {
-        throw new FauxnixParseError('fauxnix: awk ' + name + ' is not supported yet');
+        throw new FauxnixParseError(awkUnsupportedFn(name));
+      }
+      // `f(1)` is a call; `f (1)` (space) is concatenation, same as gawk.
+      if (this.s[this.i] === '(') {
+        throw new FauxnixParseError(
+          'fauxnix: awk user functions are not supported yet; inline the body instead',
+        );
       }
       this.vars.add(name);
       return { k: 'var', name };
@@ -1887,12 +2155,10 @@ function awkUsesIntPrintf(prog: AwkProgram): boolean {
     ...prog.items.flatMap((item) => item.act ?? []),
     ...prog.end,
   ];
-  for (const st of stmts) {
-    if (st.k === 'printf' && awkFmtToPs(st.fmt).kinds.some((k) => AWK_INT_CONVS.has(k.conv))) {
-      return true;
-    }
-  }
-  return false;
+  return awkSomeStmt(
+    stmts,
+    (st) => st.k === 'printf' && awkFmtToPs(st.fmt).kinds.some((k) => AWK_INT_CONVS.has(k.conv)),
+  );
 }
 
 const awk: Handler = (args, ctx) => {
@@ -1950,8 +2216,10 @@ const awk: Handler = (args, ctx) => {
   // A printf program produces one text stream, not one line per statement.
   // Pipeline/substitution consumers require one object to avoid synthetic
   // separators. Direct terminal/file-spool output can stream each fragment.
-  const exactOutput = [...prog.begin, ...prog.items.flatMap((item) => item.act ?? []), ...prog.end]
-    .some((statement) => statement.k === 'printf');
+  const exactOutput = awkSomeStmt(
+    [...prog.begin, ...prog.items.flatMap((item) => item.act ?? []), ...prog.end],
+    (statement) => statement.k === 'printf',
+  );
 
   // FS mode
   const fsRaw = values.get('-F') ?? ' ';
@@ -2068,8 +2336,29 @@ const awk: Handler = (args, ctx) => {
           bool: false,
         };
       }
+      case 'preinc':
+        return {
+          ps: '$( $fxv_' + e.name + ' = ' + incArith(e.name, e.delta) + '; $fxv_' + e.name + ' )',
+          bool: false,
+        };
+      case 'postinc':
+        return {
+          ps:
+            '$( $fx_awk_inc = (fx-num $fxv_' + e.name + '); $fxv_' + e.name + ' = $fx_awk_inc ' +
+            (e.delta < 0 ? '- ' : '+ ') + '[double]1; $fx_awk_inc )',
+          bool: false,
+        };
+      case 'tern':
+        // PS 5.1 has no ternary. $(if) evaluates only the taken branch.
+        return {
+          ps: '$(if (' + truth(e.c) + ') { ' + gen(e.t).ps + ' } else { ' + gen(e.f).ps + ' })',
+          bool: false,
+        };
     }
   };
+
+  const incArith = (name: string, delta: number): string =>
+    '(fx-num $fxv_' + name + ') ' + (delta < 0 ? '- ' : '+ ') + '[double]1';
 
   const truth = (e: AExpr): string => {
     const g = gen(e);
@@ -2078,7 +2367,8 @@ const awk: Handler = (args, ctx) => {
 
   const genStmts = (stmts: AStmt[], inLoop: boolean): string[] => {
     const out: string[] = [];
-    for (const st of stmts) {
+    for (let si = 0; si < stmts.length; si++) {
+      const st = stmts[si];
       if (st.k === 'print') {
         const text = st.args.length === 0
           ? '$fx_line'
@@ -2134,11 +2424,55 @@ const awk: Handler = (args, ctx) => {
             '$fxv_' + st.name + ' = (fx-num $fxv_' + st.name + ') ' + arith + ' (fx-num ' + rhs + ')',
           );
         }
+      } else if (st.k === 'side') {
+        if (st.e.k === 'preinc' || st.e.k === 'postinc') {
+          out.push('$fxv_' + st.e.name + ' = ' + incArith(st.e.name, st.e.delta));
+        } else {
+          out.push('[void](' + gen(st.e).ps + ')');
+        }
+      } else if (st.k === 'block') {
+        out.push(...genStmts(st.body, inLoop));
+      } else if (st.k === 'if') {
+        out.push('if (' + truth(st.cond) + ') {');
+        for (const l of genStmts(st.then, inLoop)) out.push(l ? '  ' + l : l);
+        if (st.else && st.else.length > 0) {
+          out.push('} else {');
+          for (const l of genStmts(st.else, inLoop)) out.push(l ? '  ' + l : l);
+        }
+        out.push('}');
+      } else if (st.k === 'while') {
+        out.push('while (-not $fx_exitq -and ' + truth(st.cond) + ') {');
+        for (const l of genStmts(st.body, true)) out.push(l ? '  ' + l : l);
+        out.push('}');
+      } else if (st.k === 'cfor') {
+        // PS `for (init; cond; step)` splits on `;`, so a step that itself
+        // contains `;` cannot live in the header. Lower to while and skip
+        // the step after exit (awk does not run it).
+        if (st.init) out.push(...genStmts([st.init], false));
+        const cond = st.cond ? '(-not $fx_exitq -and ' + truth(st.cond) + ')' : '(-not $fx_exitq)';
+        out.push('while ' + cond + ' {');
+        for (const l of genStmts(st.body, true)) out.push(l ? '  ' + l : l);
+        if (st.step) {
+          out.push('  if ($fx_exitq) { break }');
+          for (const l of genStmts([st.step], false)) out.push(l ? '  ' + l : l);
+        }
+        out.push('}');
       } else {
         const code = st.code ? '([int](fx-num ' + gen(st.code).ps + '))' : '0';
         out.push('$script:fx_exit = ' + code);
         out.push('$fx_exitq = $true');
         if (inLoop) out.push('break');
+      }
+      if (st.k === 'exit' || !awkStmtCanExit(st)) continue;
+      if (inLoop) {
+        out.push('if ($fx_exitq) { break }');
+      } else {
+        const rest = stmts.slice(si + 1);
+        if (rest.length === 0) continue;
+        out.push('if (-not $fx_exitq) {');
+        for (const l of genStmts(rest, false)) out.push(l ? '  ' + l : l);
+        out.push('}');
+        break;
       }
     }
     return out;
