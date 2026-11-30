@@ -11,7 +11,8 @@
  *   - command substitution: $(...) and `...` (recursively translated)
  *   - arithmetic expansion: $((...)) (existing fx-arith engine)
  *   - env assignment prefix: VAR=value cmd
- *   - control:              if/then/elif/else/fi, for-in, while/until, case
+ *   - control:              if/then/elif/else/fi, for-in, C-style for ((init; cond; step)), while/until, case
+ *   - functions:            name() { ...; } and function name { ...; }
  *   - array assignment:     A=(x y z)  (sidecar FAUXNIX_ARRS)
  *   - append assignment:    A+=text (scalar / element 0), A+=(x y), ((arith))
  *
@@ -34,7 +35,7 @@ export interface ListSegment {
   background?: boolean;
 }
 
-export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand;
+export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand | FunctionCommand;
 
 export interface Pipeline {
   kind: 'Pipeline';
@@ -51,10 +52,16 @@ export interface IfCommand {
 
 export interface ForCommand {
   kind: 'For';
+  /** Loop variable for `for name in words`. Empty when `cstyle` is set. */
   name: string;
   words: Word[];
   body: CommandList;
   redirects: Redirect[];
+  /**
+   * `for ((init; cond; step))`. Clauses are arithmetic sources (same shape as
+   * `$((...))`). A blank clause is omitted: an empty condition is true.
+   */
+  cstyle?: { init: WordPart[]; cond: WordPart[]; step: WordPart[] };
 }
 
 export interface WhileCommand {
@@ -69,12 +76,24 @@ export interface WhileCommand {
 export interface CaseArm {
   patterns: Word[];
   body: CommandList;
+  /** `;;` stop, `;&` run the next body with no pattern test, `;;&` keep matching. */
+  term: CaseTerminator;
 }
+
+export type CaseTerminator = ';;' | ';&' | ';;&';
 
 export interface CaseCommand {
   kind: 'Case';
   word: Word;
   arms: CaseArm[];
+  redirects: Redirect[];
+}
+
+/** Bash function. Body runs in the current shell; plain assignments stay global. */
+export interface FunctionCommand {
+  kind: 'Function';
+  name: string;
+  body: CommandList;
   redirects: Redirect[];
 }
 
