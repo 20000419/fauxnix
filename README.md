@@ -15,7 +15,7 @@ back output that looks like GNU/Linux: `ls -l` columns, bash-style error message
 codes, UTF-8/GBK handled automatically.
 
 One-command install for **Claude Code · Codex · OpenCode · Kimi Code · Qwen Code**, plus any MCP
-client. **109 translated commands · 1,469 automated tests · 270-case Git Bash differential
+client. **109 translated commands · 1,990 automated tests · 270-case Git Bash differential
 corpus plus 41 supplementary checks · zero LLM calls at runtime.**
 
 This checkout is **v2.2.0**. See [migration and release notes](docs/releases/v2.0.0.md)
@@ -286,9 +286,7 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
 - `tail -f`, `eval`, `alias`, `env -i`/`--ignore-environment`, and
   output/fd redirects on a non-last pipeline stage are rejected with operation-specific,
   actionable error messages instead of misbehaving. Per-stage `<` remains supported.
-  (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;` on main;
-  `;&` / `;;&` are [PR #275](https://github.com/20000419/fauxnix/pull/275), not merged —
-  a lone `&` in an arm stays a syntax error),
+  (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;`, `;&`, `;;&`),
   backtick substitution, `command -v`, pipeline `read`, dotenv-style `source`, word-level
   `$((...))` arithmetic expansion, `A=(x y z)` arrays, and `${name//pat/str}` /
   `${name:off:len}` are supported. Heredocs are supported
@@ -304,21 +302,16 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
   list (fauxnix scopes it to one standalone command and rejects mid-chain use),
   output redirects and stdin feeds with `&` fail loud, and unredirected background
   output is discarded into the child's hidden console.)
-- Not on main (rejected today; open PRs): shell functions
-  ([#287](https://github.com/20000419/fauxnix/pull/287) — `name() { …; }`, `function name`,
+- Shell functions are supported (#287) — `name() { …; }` and `function name`,
   dynamic `local`, and `return`; still fail-loud: `export -f`, `unset -f`, `type -f`,
-  subshell or other compound bodies, overriding builtins, and a call in a pipeline),
-  C-style `for ((init; cond; step))`
-  ([#280](https://github.com/20000419/fauxnix/pull/280); `break N` / `continue N` stay
-  unsupported), scalar and array `+=` plus `((expr))`
-  ([#278](https://github.com/20000419/fauxnix/pull/278); no `declare -i`, so `A+=2` is
-  string concatenation), `${name[@]:offset:length}`
-  ([#276](https://github.com/20000419/fauxnix/pull/276); `${name[*]:…}`,
-  `${name[i]:offset:length}`, and `${name[@]:-word}` stay rejected), and `while read` /
-  `while read -r` as a non-first pipeline stage
-  ([#282](https://github.com/20000419/fauxnix/pull/282); any other `while` test, pipeline
-  `until`, and custom `IFS` stay rejected). The loop is not a subshell: assigned names
-  stay in the session.
+  subshell or other compound bodies, overriding builtins, and a call in a pipeline.
+  C-style `for ((init; cond; step))` is supported (#280; `break N` / `continue N` stay
+  unsupported). Scalar and array `+=` plus bare `((expr))` are supported (#278; no
+  `declare -i`, so `A+=2` is string concatenation). `${name[@]:offset:length}` is
+  supported (#276; `${name[*]:…}`, `${name[i]:offset:length}`, and `${name[@]:-word}`
+  stay rejected). `while read` / `while read -r` works as a non-first pipeline stage
+  (#282; any other `while` test, pipeline `until`, and custom `IFS` stay rejected).
+  The loop is not a subshell: assigned names stay in the session.
 - `command -v <builtin>` prints `/usr/bin/<name>` where bash prints the bare builtin name;
   exit codes and empty-result semantics match.
 - `chmod` maps only the read-only bit; exec bits are no-ops on Windows. `chown` is a silent no-op

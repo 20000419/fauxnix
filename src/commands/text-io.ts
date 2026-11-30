@@ -9,7 +9,9 @@ import { PS_WRITE_FN, fxTermLine } from './text-output.js';
 
 const PS_GLOB_FN = [
   'function fx-glob($p) {',
-  "  if ($p -notlike '*[*?]*') { return @($p) }",
+  // No * or ? means there is nothing for Get-Item to expand. Still unescape
+  // so a quoted bracket ('a[1]') is the literal name, not a backtick escape.
+  "  if ($p -notlike '*[*?]*') { return @(fx-wclit $p) }",
   '  $m = @(Get-Item -Path $p -ErrorAction SilentlyContinue)',
   '  if ($m.Count -eq 0) { return @(fx-wclit $p) }',
   '  return @($m | ForEach-Object { $_.FullName })',
@@ -37,10 +39,24 @@ const PS_SPLITLINES_FN = [
   '}',
 ].join('\n');
 
-/** stdin → flat line array (multi-line items from printf-style stages split). */
+/**
+ * stdin → flat line array. One upstream item is a raw payload (echo's "hi\n"):
+ * fx-splitlines still drops the separator so it is not an extra empty line, but
+ * $fx_in_nl remembers that byte so a re-emit can keep it. Several items are
+ * already one line each and count as newline-terminated.
+ */
 const STDIN_INLINES = [
+  '$fx_items = @($input | ForEach-Object { [string]$_ })',
   '$fx_in = New-Object System.Collections.Generic.List[string]',
-  'foreach ($fx_it in @($input | ForEach-Object { [string]$_ })) { $fx_in.AddRange([string[]]@(fx-splitlines $fx_it)) }',
+  '$fx_in_nl = $false',
+  'if ($fx_items.Count -eq 1) {',
+  '  $fx_raw1 = [string]$fx_items[0]',
+  '  $fx_in_nl = $fx_raw1.EndsWith([string][char]10)',
+  "  if ($fx_raw1 -ne '') { $fx_in.AddRange([string[]]@(fx-splitlines $fx_raw1)) }",
+  '} else {',
+  '  if ($fx_items.Count -gt 1) { $fx_in_nl = $true }',
+  '  foreach ($fx_it in $fx_items) { $fx_in.AddRange([string[]]@(fx-splitlines $fx_it)) }',
+  '}',
   '$fx_in = @($fx_in)',
 ].join('\n');
 
@@ -356,7 +372,7 @@ const printf: Handler = (args, ctx) => {
 /* cat                                                                 */
 /* ------------------------------------------------------------------ */
 
-const cat: Handler = (args) => {
+const cat: Handler = (args, ctx) => {
   const { flags, operandWords } = parseWords(args);
   const numberAll = flags.has('n');
   const numberNonBlank = flags.has('b');
@@ -365,42 +381,67 @@ const cat: Handler = (args) => {
   const showTabs = flags.has('T') || flags.has('A');
   // GNU: -b overrides -n (nonblank numbering wins)
   const mode = numberNonBlank ? 'nonblank' : numberAll ? 'all' : 'none';
+  const plain = mode === 'none' && !squeeze && !showEnds && !showTabs;
 
-  return [
+  const lines = [
     PS_GLOB_FN,
     PS_READTEXT_FN,
-    PS_SPLITLINES_FN,
-    STDIN_INLINES,
+    PS_WRITE_FN,
+    fxTermLine(ctx.position),
+    STDIN_ITEMS,
+    PS_STDINRAW_FN,
     ...psCollectFiles(
       operandWords,
       (g) => sErr('cat', g, 'No such file or directory'),
       (g) => sErr('cat', g, 'Is a directory'),
     ),
+    // Concatenate the byte stream first. A single upstream item keeps its
+    // own trailing newline (fx-stdinraw); fx-splitlines would drop it and the
+    // next stage's 1-item rule would not put it back.
+    '$fx_out = New-Object System.Text.StringBuilder',
+    'foreach ($fx_g in $fx_srcs) {',
+    "  if ($fx_g -eq '-') { [void]$fx_out.Append((fx-stdinraw $fx_items)) }",
+    '  else { [void]$fx_out.Append((fx-read $fx_g)) }',
+    '}',
+    '$fx_txt = $fx_out.ToString()',
+  ];
+  if (plain) {
+    lines.push('fx-write $fx_txt $fx_term');
+    return lines.join('\n');
+  }
+  lines.push(
+    PS_SPLITLINES_FN,
+    '$fx_endnl = $fx_txt.EndsWith([string][char]10)',
+    '$fx_ls = @(fx-splitlines $fx_txt)',
+    '$fx_buf = New-Object System.Text.StringBuilder',
     '$fx_no = 1',
     '$fx_blank = $false',
-    'foreach ($fx_g in $fx_srcs) {',
-    "  if ($fx_g -eq '-') { $fx_ls = @($fx_in) }",
-    '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)) }',
-    '  for ($fx_i = 0; $fx_i -lt $fx_ls.Count; $fx_i++) {',
-    '    $fx_l = $fx_ls[$fx_i]',
-    '    if (' + pb(squeeze) + ') {',
-    "      if ($fx_l -eq '') {",
-    '        if ($fx_blank) { continue }',
-    '        $fx_blank = $true',
-    '      } else { $fx_blank = $false }',
-    '    }',
-    '    $fx_o = $fx_l',
-    '    if (' + pb(showTabs) + ") { $fx_o = $fx_o.Replace([string][char]9, '^I') }",
-    "    if ('" + mode + "' -eq 'all') {",
-    "      $fx_o = ('{0,6}' -f $fx_no) + [string][char]9 + $fx_o; $fx_no++",
-    "    } elseif ('" + mode + "' -eq 'nonblank' -and $fx_l -ne '') {",
-    "      $fx_o = ('{0,6}' -f $fx_no) + [string][char]9 + $fx_o; $fx_no++",
-    '    }',
-    '    if (' + pb(showEnds) + ") { $fx_o = $fx_o + '$' }",
-    '    $fx_o',
+    '$fx_kept = New-Object System.Collections.Generic.List[string]',
+    'for ($fx_i = 0; $fx_i -lt $fx_ls.Count; $fx_i++) {',
+    '  $fx_l = $fx_ls[$fx_i]',
+    '  if (' + pb(squeeze) + ') {',
+    "    if ($fx_l -eq '') {",
+    '      if ($fx_blank) { continue }',
+    '      $fx_blank = $true',
+    '    } else { $fx_blank = $false }',
     '  }',
+    '  $fx_o = $fx_l',
+    '  if (' + pb(showTabs) + ") { $fx_o = $fx_o.Replace([string][char]9, '^I') }",
+    "  if ('" + mode + "' -eq 'all') {",
+    "    $fx_o = ('{0,6}' -f $fx_no) + [string][char]9 + $fx_o; $fx_no++",
+    "  } elseif ('" + mode + "' -eq 'nonblank' -and $fx_l -ne '') {",
+    "    $fx_o = ('{0,6}' -f $fx_no) + [string][char]9 + $fx_o; $fx_no++",
+    '  }',
+    "  if (" + pb(showEnds) + ") { $fx_o = $fx_o + '$' }",
+    '  [void]$fx_kept.Add($fx_o)',
     '}',
-  ].join('\n');
+    'if ($fx_kept.Count -gt 0) {',
+    '  [void]$fx_buf.Append([string]::Join([string][char]10, [string[]]$fx_kept.ToArray()))',
+    '  if ($fx_endnl) { [void]$fx_buf.Append([string][char]10) }',
+    '}',
+    'fx-write ($fx_buf.ToString()) $fx_term',
+  );
+  return lines.join('\n');
 };
 
 /* ------------------------------------------------------------------ */
@@ -564,17 +605,35 @@ const head: Handler = (args, ctx) => {
       '  $fx_g = $fx_srcs[$fx_k]',
       "  if ($fx_g -eq '-') { $fx_ls = @($fx_in); $fx_disp = 'standard input' }",
       '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)); $fx_disp = $fx_names[$fx_k] }',
-      '  if ($fx_hdr) {',
-      "    if (-not $fx_first) { '' }",
-      "    '==> ' + $fx_disp + ' <=='",
-      '  }',
-      '  $fx_first = $false',
       '  $fx_lim = $fx_ls.Count',
       '  if ($fx_count -lt 0) { $fx_lim = $fx_ls.Count + $fx_count }',
       '  elseif ($fx_dropLast) { $fx_lim = $fx_ls.Count }',
       '  elseif ($fx_lim -gt $fx_count) { $fx_lim = $fx_count }',
       '  if ($fx_lim -lt 0) { $fx_lim = 0 }',
-      '  for ($fx_i = 0; $fx_i -lt $fx_lim; $fx_i++) { $fx_ls[$fx_i] }',
+      "  if ($fx_g -eq '-') {",
+      // A prefix stops before the partial last line, so those lines were terminated.
+      '    $fx_endnl = $fx_in_nl',
+      '    if ($fx_lim -gt 0 -and $fx_lim -lt $fx_ls.Count) { $fx_endnl = $true }',
+      '    $fx_chunk = New-Object System.Text.StringBuilder',
+      '    if ($fx_hdr) {',
+      '      if (-not $fx_first) { [void]$fx_chunk.Append([string][char]10) }',
+      "      [void]$fx_chunk.Append('==> ' + $fx_disp + ' <==' + [string][char]10)",
+      '    }',
+      '    if ($fx_lim -gt 0) {',
+      '      $fx_part = New-Object System.Collections.Generic.List[string]',
+      '      for ($fx_i = 0; $fx_i -lt $fx_lim; $fx_i++) { [void]$fx_part.Add([string]$fx_ls[$fx_i]) }',
+      '      [void]$fx_chunk.Append([string]::Join([string][char]10, [string[]]$fx_part.ToArray()))',
+      '      if ($fx_endnl) { [void]$fx_chunk.Append([string][char]10) }',
+      '    }',
+      '    fx-write ($fx_chunk.ToString()) $fx_term',
+      '  } else {',
+      '    if ($fx_hdr) {',
+      "      if (-not $fx_first) { '' }",
+      "      '==> ' + $fx_disp + ' <=='",
+      '    }',
+      '    for ($fx_i = 0; $fx_i -lt $fx_lim; $fx_i++) { $fx_ls[$fx_i] }',
+      '  }',
+      '  $fx_first = $false',
       '}',
     );
   }
@@ -773,11 +832,6 @@ const tail: Handler = (args, ctx) => {
       '  $fx_g = $fx_srcs[$fx_k]',
       "  if ($fx_g -eq '-') { $fx_ls = @($fx_in); $fx_disp = 'standard input' }",
       '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)); $fx_disp = $fx_names[$fx_k] }',
-      '  if ($fx_hdr) {',
-      "    if (-not $fx_first) { '' }",
-      "    '==> ' + $fx_disp + ' <=='",
-      '  }',
-      '  $fx_first = $false',
       '  if ($fx_from) {',
       '    $fx_st = $fx_count - 1',
       '    if ($fx_st -lt 0) { $fx_st = 0 }',
@@ -785,7 +839,28 @@ const tail: Handler = (args, ctx) => {
       '    $fx_st = $fx_ls.Count - $fx_count',
       '    if ($fx_st -lt 0) { $fx_st = 0 }',
       '  }',
-      '  for ($fx_i = $fx_st; $fx_i -lt $fx_ls.Count; $fx_i++) { $fx_ls[$fx_i] }',
+      "  if ($fx_g -eq '-') {",
+      // The slice runs through the last input line, so the original tail applies.
+      '    $fx_chunk = New-Object System.Text.StringBuilder',
+      '    if ($fx_hdr) {',
+      '      if (-not $fx_first) { [void]$fx_chunk.Append([string][char]10) }',
+      "      [void]$fx_chunk.Append('==> ' + $fx_disp + ' <==' + [string][char]10)",
+      '    }',
+      '    if ($fx_st -lt $fx_ls.Count) {',
+      '      $fx_part = New-Object System.Collections.Generic.List[string]',
+      '      for ($fx_i = $fx_st; $fx_i -lt $fx_ls.Count; $fx_i++) { [void]$fx_part.Add([string]$fx_ls[$fx_i]) }',
+      '      [void]$fx_chunk.Append([string]::Join([string][char]10, [string[]]$fx_part.ToArray()))',
+      '      if ($fx_in_nl) { [void]$fx_chunk.Append([string][char]10) }',
+      '    }',
+      '    fx-write ($fx_chunk.ToString()) $fx_term',
+      '  } else {',
+      '    if ($fx_hdr) {',
+      "      if (-not $fx_first) { '' }",
+      "      '==> ' + $fx_disp + ' <=='",
+      '    }',
+      '    for ($fx_i = $fx_st; $fx_i -lt $fx_ls.Count; $fx_i++) { $fx_ls[$fx_i] }',
+      '  }',
+      '  $fx_first = $false',
       '}',
     );
   }
@@ -931,7 +1006,7 @@ const tee: Handler = (args, ctx) => {
 /* nl                                                                  */
 /* ------------------------------------------------------------------ */
 
-const nl: Handler = (args) => {
+const nl: Handler = (args, ctx) => {
   const { values, operandWords } = parseWords(args, ['b']);
   const bodyMode = values.get('-b') ?? 't';
   if (bodyMode !== 'a' && bodyMode !== 'n' && bodyMode !== 't') {
@@ -941,6 +1016,8 @@ const nl: Handler = (args) => {
     PS_GLOB_FN,
     PS_READTEXT_FN,
     PS_SPLITLINES_FN,
+    PS_WRITE_FN,
+    fxTermLine(ctx.position),
     STDIN_INLINES,
     ...psCollectFiles(
       operandWords,
@@ -949,19 +1026,23 @@ const nl: Handler = (args) => {
     ),
     '$fx_no = 1',
     "$fx_pad = ' '.PadLeft(7)",
+    // GNU nl terminates every output line, even when the input line had no newline.
+    '$fx_buf = New-Object System.Text.StringBuilder',
     'foreach ($fx_g in $fx_srcs) {',
     "  if ($fx_g -eq '-') { $fx_ls = @($fx_in) }",
     '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)) }',
     '  for ($fx_i = 0; $fx_i -lt $fx_ls.Count; $fx_i++) {',
     '    $fx_l = $fx_ls[$fx_i]',
     "    if ('" + bodyMode + "' -eq 'a' -or ('" + bodyMode + "' -eq 't' -and $fx_l -ne '')) {",
-    "      ('{0,6}' -f $fx_no) + [string][char]9 + $fx_l",
+    "      $fx_o = ('{0,6}' -f $fx_no) + [string][char]9 + $fx_l",
     '      $fx_no++',
     '    } else {',
-    '      $fx_pad + $fx_l',
+    '      $fx_o = $fx_pad + $fx_l',
     '    }',
+    '    [void]$fx_buf.Append($fx_o + [string][char]10)',
     '  }',
     '}',
+    'fx-write ($fx_buf.ToString()) $fx_term',
   ].join('\n');
 };
 
@@ -969,23 +1050,37 @@ const nl: Handler = (args) => {
 /* tac                                                                 */
 /* ------------------------------------------------------------------ */
 
-const tac: Handler = (args) => {
+const tac: Handler = (args, ctx) => {
   const { operandWords } = parseWords(args);
   return [
     PS_GLOB_FN,
     PS_READTEXT_FN,
     PS_SPLITLINES_FN,
-    STDIN_INLINES,
+    PS_WRITE_FN,
+    fxTermLine(ctx.position),
+    STDIN_ITEMS,
+    PS_STDINRAW_FN,
     ...psCollectFiles(
       operandWords,
       (g) => qErr('tac', g, 'No such file or directory', 'failed to open '),
       (g) => sErr('tac', g, 'read error: Is a directory'),
     ),
+    // Reverse each source on its own (not one concatenated buffer). A newline
+    // stays attached to the record that had it, so `printf 'a\nb' | tac` is
+    // "ba\n" rather than a synthetic "b\na\n".
+    '$fx_buf = New-Object System.Text.StringBuilder',
     'foreach ($fx_g in $fx_srcs) {',
-    "  if ($fx_g -eq '-') { $fx_ls = @($fx_in) }",
-    '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)) }',
-    '  for ($fx_i = $fx_ls.Count - 1; $fx_i -ge 0; $fx_i--) { $fx_ls[$fx_i] }',
+    "  if ($fx_g -eq '-') { $fx_txt = fx-stdinraw $fx_items }",
+    '  else { $fx_txt = fx-read $fx_g }',
+    '  $fx_endnl = $fx_txt.EndsWith([string][char]10)',
+    '  $fx_ls = @(fx-splitlines $fx_txt)',
+    '  for ($fx_i = $fx_ls.Count - 1; $fx_i -ge 0; $fx_i--) {',
+    '    $fx_rec = [string]$fx_ls[$fx_i]',
+    '    if ($fx_endnl -or $fx_i -lt ($fx_ls.Count - 1)) { $fx_rec = $fx_rec + [string][char]10 }',
+    '    [void]$fx_buf.Append($fx_rec)',
+    '  }',
     '}',
+    'fx-write ($fx_buf.ToString()) $fx_term',
   ].join('\n');
 };
 

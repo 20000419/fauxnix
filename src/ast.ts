@@ -11,8 +11,10 @@
  *   - command substitution: $(...) and `...` (recursively translated)
  *   - arithmetic expansion: $((...)) (existing fx-arith engine)
  *   - env assignment prefix: VAR=value cmd
- *   - control:              if/then/elif/else/fi, for-in, while/until, case
+ *   - control:              if/then/elif/else/fi, for-in, C-style for ((init; cond; step)), while/until, case
+ *   - functions:            name() { ...; } and function name { ...; }
  *   - array assignment:     A=(x y z)  (sidecar FAUXNIX_ARRS)
+ *   - append assignment:    A+=text (scalar / element 0), A+=(x y), ((arith))
  *
  * Explicitly unsupported (parser throws a helpful FauxnixError):
  *   heredocs, subshells (...), background &,
@@ -33,7 +35,7 @@ export interface ListSegment {
   background?: boolean;
 }
 
-export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand;
+export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand | FunctionCommand;
 
 export interface Pipeline {
   kind: 'Pipeline';
@@ -50,10 +52,16 @@ export interface IfCommand {
 
 export interface ForCommand {
   kind: 'For';
+  /** Loop variable for `for name in words`. Empty when `cstyle` is set. */
   name: string;
   words: Word[];
   body: CommandList;
   redirects: Redirect[];
+  /**
+   * `for ((init; cond; step))`. Clauses are arithmetic sources (same shape as
+   * `$((...))`). A blank clause is omitted: an empty condition is true.
+   */
+  cstyle?: { init: WordPart[]; cond: WordPart[]; step: WordPart[] };
 }
 
 export interface WhileCommand {
@@ -68,12 +76,24 @@ export interface WhileCommand {
 export interface CaseArm {
   patterns: Word[];
   body: CommandList;
+  /** `;;` stop, `;&` run the next body with no pattern test, `;;&` keep matching. */
+  term: CaseTerminator;
 }
+
+export type CaseTerminator = ';;' | ';&' | ';;&';
 
 export interface CaseCommand {
   kind: 'Case';
   word: Word;
   arms: CaseArm[];
+  redirects: Redirect[];
+}
+
+/** Bash function. Body runs in the current shell; plain assignments stay global. */
+export interface FunctionCommand {
+  kind: 'Function';
+  name: string;
+  body: CommandList;
   redirects: Redirect[];
 }
 
@@ -91,8 +111,10 @@ export interface Assignment {
   name: string;
   /** Scalar value; for arrays, first element (or empty Word) so export paths stay valid. */
   value: Word;
-  /** Set ⇒ bash array assignment `A=(x y z)`. */
+  /** Set ⇒ bash array assignment `A=(x y z)` or compound append `A+=(x y)`. */
   values?: Word[];
+  /** `NAME+=` append. Absent on ordinary `NAME=` assignment. */
+  append?: boolean;
 }
 
 export type RedirectOp =
@@ -128,7 +150,7 @@ export type WordPart =
       length?: boolean;
       /** `${name/pat/str}` (first) / `${name//pat/str}` (global). Pattern is a bash glob. */
       replace?: { global: boolean; pat: string; repl: string };
-      /** `${name:offset}` / `${name:offset:length}` — scalar substring. */
+      /** `${name:offset:length}` scalar substring, or `${name[@]:offset:length}` subarray slice. */
       slice?: { offset: string; length?: string };
     }
   | { kind: 'CmdSub'; cmd: string }
@@ -166,9 +188,10 @@ function partToString(p: WordPart): string {
         return `\${${p.name}${sep}${p.replace.pat}/${p.replace.repl}}`;
       }
       if (p.slice) {
+        const head = p.index !== undefined ? `${p.name}[${p.index}]` : p.name;
         return p.slice.length !== undefined
-          ? `\${${p.name}:${p.slice.offset}:${p.slice.length}}`
-          : `\${${p.name}:${p.slice.offset}}`;
+          ? `\${${head}:${p.slice.offset}:${p.slice.length}}`
+          : `\${${head}:${p.slice.offset}}`;
       }
       if (p.length) {
         return p.index !== undefined

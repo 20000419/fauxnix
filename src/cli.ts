@@ -33,12 +33,13 @@ Usage:
   fauxnix list --json                same list as machine-readable capability metadata
   fauxnix list --markdown            CommandSpec tables (same text as docs/command-specs.md)
   fauxnix check                      verify the local PowerShell environment
-  fauxnix doctor                     check + encoding, harness config, MCP readiness
+  fauxnix doctor [--strict]          check + encoding, harness config, MCP readiness
   fauxnix install --claude|--codex|--opencode|--kimi|--qwen
   fauxnix --version
 
 Notes:
   FAUXNIX_PS=pwsh selects the opt-in PowerShell 7 host (5.1 is the default).
+  fauxnix doctor --strict            harness/facade problems and a blocked PowerShell host fail the process
   Unknown commands (git, node, npm, python, cargo, ...) pass through and run natively.`;
 
 /**
@@ -97,7 +98,7 @@ export async function runCli(argv: string[]): Promise<void> {  if (argv.length =
   }
 
   if (verb === 'doctor') {
-    await runDoctor();
+    await runDoctor(rest);
     return;
   }
 
@@ -157,9 +158,27 @@ export async function runCli(argv: string[]): Promise<void> {  if (argv.length =
   }
 }
 
-async function runDoctor(): Promise<void> {
+/** `--strict` is the only doctor flag. Anything else is a usage error (no PowerShell probe). */
+export function doctorOptionsFromArgv(argv: string[]): { strict: boolean; unknown: string[] } {
+  const unknown: string[] = [];
+  let strict = false;
+  for (const arg of argv) {
+    if (arg === '--strict') strict = true;
+    else unknown.push(arg);
+  }
+  return { strict, unknown };
+}
+
+async function runDoctor(rest: string[]): Promise<void> {
+  const parsed = doctorOptionsFromArgv(rest);
+  if (parsed.unknown.length) {
+    console.error(`unknown doctor argument: ${parsed.unknown[0]}`);
+    console.error('Usage: fauxnix doctor [--strict]');
+    process.exitCode = 1;
+    return;
+  }
   const checkOk = await runCheck();
-  const report = await collectDoctorReport();
+  const report = await collectDoctorReport({ strict: parsed.strict });
   for (const line of report.lines) console.log(line);
   if (!checkOk || !report.ok) process.exitCode = 1;
 }

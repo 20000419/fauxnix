@@ -289,6 +289,7 @@ Effects: `read`
 | `-r` | flag | implemented |
 | `-R` | flag | implemented |
 | `-E` | flag | implemented |
+| `-P`, `--perl-regexp` | flag | implemented |
 | `-F` | flag | implemented |
 | `-w` | flag | implemented |
 | `-q` | flag | implemented |
@@ -486,7 +487,7 @@ Effects: `read`, `write`
 
 | Option | Value | Support |
 | --- | --- | --- |
-| `-f` | flag | unsupported (shell functions are not supported) |
+| `-f` | flag | unsupported (exporting functions (export -f) is not supported; call the function by name) |
 | `-n` | flag | unsupported (all fauxnix variables live in the session environment) |
 | `-p` | flag | unsupported (declare-style shell output) |
 
@@ -497,7 +498,7 @@ Effects: `write`
 | Option | Value | Support |
 | --- | --- | --- |
 | `-v` | flag | implemented |
-| `-f` | flag | unsupported (shell functions are not supported) |
+| `-f` | flag | unsupported (unsetting functions (unset -f) is not supported; redefine the function or start a new session) |
 | `-n` | flag | unsupported (nameref variables are not supported) |
 
 ## `env`
@@ -559,7 +560,7 @@ Effects: `read`
 | Option | Value | Support |
 | --- | --- | --- |
 | `-a` | flag | unsupported (all matching definitions) |
-| `-f` | flag | unsupported (shell functions are not supported) |
+| `-f` | flag | unsupported (suppressing function lookup (type -f) is not supported) |
 | `-P` | flag | unsupported (forced PATH lookup) |
 | `-p` | flag | unsupported (PATH-only lookup) |
 | `-t` | flag | unsupported (type-name-only output) |
