@@ -516,8 +516,9 @@ describe('parser', () => {
     // leading & with no command still fails loud
     expect(() => parse('echo hi &')).not.toThrow();
     expect(() => parse('& echo hi')).toThrow(/background/);
-    expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).toThrow(/C-style for/);
-    expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).toThrow(/for x in/);
+    // C-style for is implemented (see cstyle-for suites); for-in is unchanged
+    expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).not.toThrow();
+    expect(() => parse('for x in a b; do echo x; done')).not.toThrow();
   });
 
   it('rejects trailing && / || instead of dropping them', () => {
