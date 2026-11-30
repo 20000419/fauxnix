@@ -210,10 +210,13 @@ function paramWordExpr(word: string): string {
   return psStr(word);
 }
 
-/** `${name:-word}` and friends using case-exact fx-scalar0. */
+/** `${name:-word}` and friends using case-exact fx-scalar0.
+ * `${name:=word}` / `${name=word}` also bind via emitScalarBind, same as NAME=value
+ * (local frames are restored on function return, as with a plain assignment).
+ */
 export function paramExpr(
   name: string,
-  op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?',
+  op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?' | '=',
   word: string,
 ): string {
   const alt = paramWordExpr(word);
@@ -225,6 +228,21 @@ export function paramExpr(
   }
   if (op === '-') {
     return '$( $fx_pv = ' + get + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
+  }
+  if (op === ':=' || op === '=') {
+    const cond = op === ':=' ? empty : unset;
+    const bind = emitScalarBind(name, '$fx_nv').join('; ');
+    return (
+      '$( $fx_pv = ' +
+      get +
+      '; if (' +
+      cond +
+      ') { $fx_nv = ' +
+      alt +
+      '; ' +
+      bind +
+      '; $fx_nv } else { $fx_pv } )'
+    );
   }
   if (op === ':+') {
     return '$( $fx_pv = ' + get + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
@@ -271,7 +289,7 @@ export function varExtraOf(p: WordPart): {
 export function varExpr(
   name: string,
   index?: string,
-  param?: { op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?'; word: string },
+  param?: { op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?' | '='; word: string },
   length = false,
   extra?: {
     replace?: { global: boolean; pat: string; repl: string };
