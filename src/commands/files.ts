@@ -22,7 +22,9 @@ import { PS_MOVE_REPLACE_FN } from './move-native.js';
  */
 const PS_GLOB_FN = [
   'function fx-glob($p) {',
-  "  if ($p -notlike '*[*?]*') { return @($p) }",
+  // No * or ? means there is nothing for Get-Item to expand. Still unescape
+  // so a quoted bracket ('a[1]') is the literal name, not a backtick escape.
+  "  if ($p -notlike '*[*?]*') { return @(fx-wclit $p) }",
   '  $m = @(Get-Item -Path $p -ErrorAction SilentlyContinue)',
   '  if ($m.Count -eq 0) { return @(fx-wclit $p) }',
   '  return @($m | ForEach-Object { $_.FullName })',
@@ -30,6 +32,31 @@ const PS_GLOB_FN = [
   // Unescape wildcard-escaped literals (#255): quoted glob characters that
   // matched nothing keep their shell spelling as the literal operand.
   "function fx-wclit($p) { return ($p -replace '`(?=[*?[])', '') }",
+].join('\n');
+
+/**
+ * Bash pathname expansion spells a relative glob as a relative path
+ * (`b*.txt` → `b.txt`). `fx-glob` returns a full path on a hit; this
+ * maps that hit back for display. Non-globs and unmatched literals
+ * (not rooted) stay as the operand string.
+ */
+const PS_GLOB_SHOW_FN = [
+  'function fx-gshow($pat, $hit) {',
+  '  $h = [string]$hit',
+  '  $p = [string]$pat',
+  '  if ([IO.Path]::IsPathRooted($p) -or -not [IO.Path]::IsPathRooted($h)) { return $h }',
+  '  try {',
+  '    $cwd = [string]$env:FAUXNIX_CWD',
+  '    if ($cwd -eq "") { $cwd = [string](Get-Location).ProviderPath }',
+  '    $cwd = [IO.Path]::GetFullPath($cwd)',
+  '    $full = [IO.Path]::GetFullPath($h)',
+  "    $pref = $cwd.TrimEnd('\\') + '\\'",
+  '    if ($full.StartsWith($pref, [StringComparison]::OrdinalIgnoreCase)) {',
+  "      return $full.Substring($pref.Length).Replace('\\', '/')",
+  '    }',
+  '  } catch {}',
+  '  return $h',
+  '}',
 ].join('\n');
 
 /** PS helper: read a file as text, UTF-8 first then GBK fallback. */
@@ -421,17 +448,21 @@ const touch: Handler = (args) => {
   const noCreate = flags.has('c') || longs.has('--no-create');
   return [
     PS_IOERR_FN,
-    '$fx_files = ' + psArray(operandWords),
+    PS_GLOB_FN,
+    '$fx_files = ' + psArray(operandWords, globOperandExpr),
     "if ($fx_files.Count -eq 0) { [Console]::Error.WriteLine('touch: missing file operand'); $script:fx_exit = 1 }",
-    'foreach ($fx_f in $fx_files) {',
-    '  if (Test-Path -LiteralPath $fx_f) {',
-    '    try { (Get-Item -LiteralPath $fx_f -Force -ErrorAction Stop).LastWriteTime = Get-Date } catch { [Console]::Error.WriteLine("touch: cannot touch \'" + $fx_f + "\': " + (fx-ioerr $_ \'Permission denied\')); $script:fx_exit = 1 }',
-    '  } else {',
-    '    if (' + (noCreate ? '$true' : '$false') + ') { continue }',
+    'foreach ($fx_pat in $fx_files) {',
+    '  foreach ($fx_f in (fx-glob $fx_pat | Sort-Object)) {',
+    '    if (Test-Path -LiteralPath $fx_f) {',
+    '      try { (Get-Item -LiteralPath $fx_f -Force -ErrorAction Stop).LastWriteTime = Get-Date } catch { [Console]::Error.WriteLine("touch: cannot touch \'" + $fx_f + "\': " + (fx-ioerr $_ \'Permission denied\')); $script:fx_exit = 1 }',
+    '    } else {',
+    '      if (' + (noCreate ? '$true' : '$false') + ') { continue }',
     // Literal creation (#255): .NET File.Create never reads wildcard
-    // characters or PS provider prefixes into the name.
-    '    try { $fx_nfs = [IO.File]::Create($fx_f); $fx_nfs.Close() }',
-    '    catch { [Console]::Error.WriteLine("touch: cannot touch \'" + $fx_f + "\': " + (fx-ioerr $_ \'No such file or directory\')); $script:fx_exit = 1 }',
+    // characters or PS provider prefixes into the name. Unmatched globs
+    // arrive here as the literal shell spelling (fx-wclit).
+    '      try { $fx_nfs = [IO.File]::Create($fx_f); $fx_nfs.Close() }',
+    '      catch { [Console]::Error.WriteLine("touch: cannot touch \'" + $fx_f + "\': " + (fx-ioerr $_ \'No such file or directory\')); $script:fx_exit = 1 }',
+    '    }',
     '  }',
     '}',
   ].join('\n');
@@ -457,19 +488,77 @@ const mktemp: Handler = (args) => {
 /* ln / readlink / realpath                                            */
 /* ------------------------------------------------------------------ */
 
+// PS 5.1 New-Item has no -LiteralPath. -Path treats FileSystem:: / HKCU:
+// as providers and [ ] * ? as wildcards. kernel32 gets a filesystem path
+// from [IO.Path]::GetFullPath, which rejects those spellings.
+const linkNativeSource = String.raw`
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace Fauxnix {
+  public static class FileLinkV1 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern bool CreateSymbolicLinkW(string lpSymlinkFileName, string lpTargetFileName, int dwFlags);
+
+    public static void HardLink(string linkPath, string existingPath) {
+      if (!CreateHardLinkW(linkPath, existingPath, IntPtr.Zero))
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+    public static void SymbolicLink(string linkPath, string target, bool directory) {
+      int flags = 0;
+      if (directory) flags = 1;
+      if (CreateSymbolicLinkW(linkPath, target, flags | 2)) return;
+      int error = Marshal.GetLastWin32Error();
+      if (error == 87) {
+        if (CreateSymbolicLinkW(linkPath, target, flags)) return;
+        error = Marshal.GetLastWin32Error();
+      }
+      throw new Win32Exception(error);
+    }
+  }
+}
+`;
+
 const ln: Handler = (args) => {
   const { flags, longs, operandWords } = parseWords(args);
   const sym = flags.has('s') || longs.has('--symbolic');
-  const kind = sym ? 'SymbolicLink' : 'HardLink';
   const label = sym ? 'symbolic link' : 'hard link';
+  const create = sym
+    ? [
+        '    $fx_dir = $false',
+        '    try { if ([IO.Directory]::Exists([IO.Path]::GetFullPath([string]$fx_src))) { $fx_dir = $true } } catch { $fx_dir = $false }',
+        '    [Fauxnix.FileLinkV1]::SymbolicLink([string]$fx_link, [string]$fx_src, $fx_dir)',
+      ]
+    : [
+        '    $fx_exist = [IO.Path]::GetFullPath([string]$fx_src)',
+        '    [Fauxnix.FileLinkV1]::HardLink([string]$fx_link, [string]$fx_exist)',
+      ];
   return [
+    'function fx-ln-type {',
+    "  if (-not ('Fauxnix.FileLinkV1' -as [type])) {",
+    '    Add-Type -TypeDefinition ' + psStr(linkNativeSource) + ' -ErrorAction Stop',
+    '  }',
+    '}',
     '$fx_ops = ' + argListExpr(operandWords),
     "if ($fx_ops.Count -lt 2) { $fx_src = ''; $fx_dst = '' } else { $fx_src = [string]$fx_ops[0]; $fx_dst = [string]$fx_ops[1] }",
     "if ($fx_src -eq '' -or $fx_dst -eq '') { [Console]::Error.WriteLine('ln: missing file operand'); $script:fx_exit = 1 }",
     'else {',
-    '  if (Test-Path -LiteralPath $fx_dst -PathType Container) { $fx_dst = Join-Path $fx_dst (Split-Path $fx_src -Leaf) }',
-    '  try { New-Item -ItemType ' + kind + ' -Path $fx_dst -Target $fx_src -ErrorAction Stop | Out-Null }',
-    '  catch { [Console]::Error.WriteLine("ln: failed to create ' + label + ' \'" + $fx_dst + "\': " + $_.Exception.Message); $script:fx_exit = 1 }',
+    '  $fx_show = [string]$fx_dst',
+    '  try {',
+    '    fx-ln-type',
+    '    $fx_link = [IO.Path]::GetFullPath([string]$fx_dst)',
+    '    if ([IO.Directory]::Exists($fx_link)) {',
+    "      $fx_leaf = [IO.Path]::GetFileName(([string]$fx_src).TrimEnd([char[]]@('\\', '/')))",
+    "      if ($fx_leaf -eq '') { throw [IO.IOException]::new('No such file or directory') }",
+    '      $fx_link = [IO.Path]::Combine($fx_link, $fx_leaf)',
+    "      $fx_show = $fx_show.TrimEnd([char[]]@('\\', '/')) + '/' + [string]$fx_leaf",
+    '    }',
+    ...create,
+    '  } catch { [Console]::Error.WriteLine("ln: failed to create ' + label + ' \'" + [string]$fx_show + "\': " + $_.Exception.Message); $script:fx_exit = 1 }',
     '}',
   ].join('\n');
 };
@@ -716,24 +805,29 @@ const du: Handler = (args) => {
       '); $script:fx_exit = 1'
     );
   }
-  const targets = operandWords.length ? argListExpr(operandWords) : "@('.')";
+  const targets = operandWords.length ? argListExpr(operandWords, globOperandExpr) : "@('.')";
   const onlyRoot = sum || maxDepth === 0;
   return [
     PS_HSIZE_FN,
+    PS_GLOB_FN,
+    PS_GLOB_SHOW_FN,
     'function fx-size($p) {',
     '  $t = 0',
     '  Get-ChildItem -LiteralPath $p -Recurse -Force -File -ErrorAction SilentlyContinue | ForEach-Object { $t += $_.Length }',
     '  return [math]::Ceiling($t / 1KB)',
     '}',
     '$fx_ts = ' + targets,
-    'foreach ($fx_t in $fx_ts) {',
-    '  if (-not (Test-Path -LiteralPath $fx_t)) { [Console]::Error.WriteLine("du: cannot access \'" + $fx_t + "\': No such file or directory"); $script:fx_exit = 1; continue }',
-    '  if (' + (onlyRoot ? '$true' : '$false') + ') {',
-    '    $fx_kb = fx-size $fx_t',
-    '    if (' + (human ? '$true' : '$false') + ') { "{0}`t{1}" -f (fx-hsize ($fx_kb * 1KB)), $fx_t } else { "{0}`t{1}" -f $fx_kb, $fx_t }',
-    '  } else {',
-    '    $fx_root = (Get-Item -LiteralPath $fx_t -Force).FullName',
-    '    foreach ($fx_d in @(Get-ChildItem -LiteralPath $fx_t -Recurse -Force -Directory -ErrorAction SilentlyContinue)) {',
+    'foreach ($fx_pat in $fx_ts) {',
+    '  foreach ($fx_hit in (fx-glob $fx_pat | Sort-Object)) {',
+    '    $fx_io = [string]$fx_hit',
+    '    $fx_t = [string](fx-gshow $fx_pat $fx_hit)',
+    '    if (-not (Test-Path -LiteralPath $fx_io)) { [Console]::Error.WriteLine("du: cannot access \'" + $fx_t + "\': No such file or directory"); $script:fx_exit = 1; continue }',
+    '    if (' + (onlyRoot ? '$true' : '$false') + ') {',
+    '      $fx_kb = fx-size $fx_io',
+    '      if (' + (human ? '$true' : '$false') + ') { "{0}`t{1}" -f (fx-hsize ($fx_kb * 1KB)), $fx_t } else { "{0}`t{1}" -f $fx_kb, $fx_t }',
+    '    } else {',
+    '      $fx_root = (Get-Item -LiteralPath $fx_io -Force).FullName',
+    '      foreach ($fx_d in @(Get-ChildItem -LiteralPath $fx_io -Recurse -Force -Directory -ErrorAction SilentlyContinue)) {',
     '      $fx_kb = fx-size $fx_d.FullName',
     "      $fx_rel = './' + $fx_d.FullName.Substring($fx_root.Length).TrimStart('\\').Replace('\\', '/')",
     maxDepth !== null && maxDepth > 0
@@ -743,8 +837,9 @@ const du: Handler = (args) => {
       : '',
     '      if (' + (human ? '$true' : '$false') + ') { "{0}`t{1}" -f (fx-hsize ($fx_kb * 1KB)), $fx_rel } else { "{0}`t{1}" -f $fx_kb, $fx_rel }',
     '    }',
-    '    $fx_kb = fx-size $fx_t',
-    '    if (' + (human ? '$true' : '$false') + ') { "{0}`t{1}" -f (fx-hsize ($fx_kb * 1KB)), $fx_t } else { "{0}`t{1}" -f $fx_kb, $fx_t }',
+    '      $fx_kb = fx-size $fx_io',
+    '      if (' + (human ? '$true' : '$false') + ') { "{0}`t{1}" -f (fx-hsize ($fx_kb * 1KB)), $fx_t } else { "{0}`t{1}" -f $fx_kb, $fx_t }',
+    '    }',
     '  }',
     '}',
   ].join('\n');
@@ -1021,9 +1116,11 @@ const find: Handler = (args) => {
 
   const plan = parseFindPreds(preds);
   const expr = emitFind(plan.ast);
-  const paths = pathWords.length ? argListExpr(pathWords) : "@('.')";
+  const paths = pathWords.length ? argListExpr(pathWords, globOperandExpr) : "@('.')";
 
   return [
+    PS_GLOB_FN,
+    PS_GLOB_SHOW_FN,
     plan.hasPrint
       ? 'function fx-find-print { $script:fx_find_print = $true; $true }'
       : '',
@@ -1031,11 +1128,17 @@ const find: Handler = (args) => {
       ? 'function fx-find-delete { try { Remove-Item -LiteralPath $fx_i.FullName -Force -ErrorAction SilentlyContinue | Out-Null } catch {}; $true }'
       : '',
     '$fx_paths = ' + paths,
-    'foreach ($fx_p in $fx_paths) {',
-    '  if (-not (Test-Path -LiteralPath $fx_p)) { [Console]::Error.WriteLine("find: \'" + $fx_p + "\': No such file or directory"); $script:fx_exit = 1; continue }',
-    '  $fx_root = (Get-Item -LiteralPath $fx_p -Force).FullName',
-    '  $fx_all = @(Get-Item -LiteralPath $fx_p -Force)',
-    '  $fx_all += @(Get-ChildItem -LiteralPath $fx_p -Recurse -Force -ErrorAction SilentlyContinue)',
+    'foreach ($fx_pat in $fx_paths) {',
+    '  foreach ($fx_hit in (fx-glob $fx_pat | Sort-Object)) {',
+    '    $fx_io = [string]$fx_hit',
+    '    $fx_p = [string](fx-gshow $fx_pat $fx_hit)',
+    '    if (-not (Test-Path -LiteralPath $fx_io)) { [Console]::Error.WriteLine("find: \'" + $fx_p + "\': No such file or directory"); $script:fx_exit = 1; continue }',
+    // Get-ChildItem on a file returns the file itself, which used to list
+    // file operands twice. Descend only into containers.
+    '    $fx_rootItem = Get-Item -LiteralPath $fx_io -Force',
+    '    $fx_root = $fx_rootItem.FullName',
+    '    $fx_all = @($fx_rootItem)',
+    '    if ($fx_rootItem.PSIsContainer) { $fx_all += @(Get-ChildItem -LiteralPath $fx_io -Recurse -Force -ErrorAction SilentlyContinue) }',
     plan.hasDelete ? '  [array]::Reverse($fx_all)' : '',
     '  foreach ($fx_i in $fx_all) {',
     "    $fx_rel = $fx_i.FullName.Substring($fx_root.Length).TrimStart('\\').Replace('\\', '/')",
@@ -1049,6 +1152,7 @@ const find: Handler = (args) => {
     plan.hasPrint ? '    $script:fx_find_print = $false' : '',
     '    if (' + expr + ') { }',
     plan.hasPrint ? '    if ($script:fx_find_print) { $fx_disp }' : '',
+    '  }',
     '  }',
     '}',
   ]
@@ -1103,23 +1207,53 @@ const chmod: Handler = (args) => {
   const m = mode.match(/^([0-7]{3,4})$/);
   const readOnly = m ? (parseInt(m[1].slice(-3)[0], 8) & 2) === 0 : null;
   return [
-    '$fx_files = ' + psArray(operandWords.slice(1)),
-    'foreach ($fx_f in $fx_files) {',
-    '  if (-not (Test-Path -LiteralPath $fx_f)) { [Console]::Error.WriteLine("chmod: cannot access \'" + $fx_f + "\': No such file or directory"); $script:fx_exit = 1; continue }',
-    '  try {',
-    '    $fx_it = Get-Item -LiteralPath $fx_f -Force',
-    '    if (' + (readOnly === true ? '$true' : '$false') + ') { $fx_it.Attributes = $fx_it.Attributes -bor [IO.FileAttributes]::ReadOnly }',
-    '    elseif (' + (readOnly === false ? '$true' : '$false') + ') { $fx_it.Attributes = $fx_it.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) }',
-    '    # symbolic modes (+x, u+w ...): Windows has no exec bit — accepted as a no-op',
-    '  } catch { [Console]::Error.WriteLine("chmod: changing permissions of \'" + $fx_f + "\': " + $_.Exception.Message); $script:fx_exit = 1 }',
+    PS_GLOB_FN,
+    '$fx_files = ' + psArray(operandWords.slice(1), globOperandExpr),
+    'foreach ($fx_pat in $fx_files) {',
+    '  foreach ($fx_f in (fx-glob $fx_pat | Sort-Object)) {',
+    '    if (-not (Test-Path -LiteralPath $fx_f)) { [Console]::Error.WriteLine("chmod: cannot access \'" + [string]$fx_f + "\': No such file or directory"); $script:fx_exit = 1; continue }',
+    '    try {',
+    '      $fx_it = Get-Item -LiteralPath $fx_f -Force',
+    '      if (' + (readOnly === true ? '$true' : '$false') + ') { $fx_it.Attributes = $fx_it.Attributes -bor [IO.FileAttributes]::ReadOnly }',
+    '      elseif (' + (readOnly === false ? '$true' : '$false') + ') { $fx_it.Attributes = $fx_it.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) }',
+    '      # symbolic modes (+x, u+w ...): Windows has no exec bit — accepted as a no-op',
+    '    } catch { [Console]::Error.WriteLine("chmod: changing permissions of \'" + [string]$fx_f + "\': " + $_.Exception.Message); $script:fx_exit = 1 }',
+    '  }',
     '}',
   ].join('\n');
 };
 
-const chown: Handler = () => {
-  // Ownership is not a shell-level concept on Windows — succeed silently
-  // (same behavior as Git Bash's chown shim).
-  return '';
+const chown: Handler = (args) => {
+  // No owner change on Windows. Git Bash /usr/bin/chown still exits 1 when
+  // the operand is missing or the file is absent; an existing file is silent.
+  const { operandWords } = parseWords(args);
+  const help = '[Console]::Error.WriteLine("Try \'chown --help\' for more information.")';
+  if (operandWords.length === 0) {
+    return [
+      "[Console]::Error.WriteLine('chown: missing operand')",
+      help,
+      '$script:fx_exit = 1',
+    ].join('\n');
+  }
+  const owner = exprOfWord(operandWords[0]);
+  if (operandWords.length === 1) {
+    return [
+      '$fx_owner = [string](' + owner + ')',
+      '[Console]::Error.WriteLine("chown: missing operand after \'" + $fx_owner + "\'")',
+      help,
+      '$script:fx_exit = 1',
+    ].join('\n');
+  }
+  return [
+    PS_GLOB_FN,
+    '$fx_owner = [string](' + owner + ')',
+    '$fx_files = ' + psArray(operandWords.slice(1), globOperandExpr),
+    'foreach ($fx_pat in $fx_files) {',
+    '  foreach ($fx_f in (fx-glob $fx_pat | Sort-Object)) {',
+    '    if (-not (Test-Path -LiteralPath $fx_f)) { [Console]::Error.WriteLine("chown: cannot access \'" + [string]$fx_f + "\': No such file or directory"); $script:fx_exit = 1 }',
+    '  }',
+    '}',
+  ].join('\n');
 };
 
 /* ------------------------------------------------------------------ */

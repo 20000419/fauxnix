@@ -9,7 +9,9 @@ import { PS_WRITE_FN, fxTermLine } from './text-output.js';
 
 const PS_GLOB_FN = [
   'function fx-glob($p) {',
-  "  if ($p -notlike '*[*?]*') { return @($p) }",
+  // No * or ? means there is nothing for Get-Item to expand. Still unescape
+  // so a quoted bracket ('a[1]') is the literal name, not a backtick escape.
+  "  if ($p -notlike '*[*?]*') { return @(fx-wclit $p) }",
   '  $m = @(Get-Item -Path $p -ErrorAction SilentlyContinue)',
   '  if ($m.Count -eq 0) { return @(fx-wclit $p) }',
   '  return @($m | ForEach-Object { $_.FullName })',
