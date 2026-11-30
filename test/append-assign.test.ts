@@ -46,9 +46,9 @@ describe('+= append parsing', () => {
     expect(cmd.name).toEqual([{ kind: 'Text', text: '((' }]);
   });
 
-  it('still rejects C-style for (( ;; ))', () => {
-    expect(() => parseCommand('for ((i=0; i<3; i++)); do echo x; done')).toThrow(FauxnixParseError);
-    expect(() => parseCommand('for ((i=0; i<3; i++)); do echo x; done')).toThrow(/C-style for/);
+  it('C-style for headers are implemented (#280) — += inside them parses', () => {
+    expect(() => parseCommand('for ((i=0; i<3; i++)); do echo x; done')).not.toThrow();
+    expect(() => parseCommand('((i+=1))')).not.toThrow();
   });
 });
 
