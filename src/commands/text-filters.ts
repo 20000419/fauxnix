@@ -4,6 +4,7 @@ import path from 'node:path';
 import { FauxnixParseError, Word, wordToString } from '../ast.js';
 import { CommandSpec, Handler, parseWords, psStr } from '../registry.js';
 import { PS_WRITE_FN, fxTermLine } from './text-output.js';
+import { literalPattern, pcreToDotNet } from '../pcre-net.js';
 import {
   argListExpr,
   exprOfWord,
@@ -241,7 +242,7 @@ function ereToDotNet(re: string): string {
 
 const grep: Handler = (args) => {
   const filterOptionNames = ['--include', '--exclude', '--exclude-dir'];
-  const { flags, operandWords, values, valueEntries, missingValue } = parseWords(
+  const { flags, longs, operandWords, values, valueEntries, missingValue } = parseWords(
     args,
     ['A', 'B', 'C', 'm', 'e'],
     [...filterOptionNames, '--max-count', '--regexp'],
@@ -283,6 +284,7 @@ const grep: Handler = (args) => {
   const rec = flags.has('r') || flags.has('R');
   const ere = flags.has('E');
   const fixed = flags.has('F');
+  const perl = flags.has('P') || longs.has('--perl-regexp');
   const word = flags.has('w');
   const quiet = flags.has('q');
   const onlyMatch = flags.has('o');
@@ -305,9 +307,24 @@ const grep: Handler = (args) => {
     );
   }
   const fileWords = regexpPats.length > 0 ? operandWords : operandWords.slice(1);
+  if (perl && (ere || fixed)) {
+    return "[Console]::Error.WriteLine('grep: conflicting matchers specified'); $script:fx_exit = 2";
+  }
+  if (perl && regexpPats.length > 1) {
+    return "[Console]::Error.WriteLine('grep: the -P option only supports a single pattern'); $script:fx_exit = 2";
+  }
   const multiFixed = fixed && regexpPats.length > 1;
   let patExpr = "''";
-  if (!multiFixed) {
+  if (perl) {
+    const patternWord = regexpPats.length === 1 ? null : operandWords[0];
+    const source = regexpPats.length === 1 ? regexpPats[0] : patternWord ? literalPattern(patternWord) : null;
+    if (source === null) {
+      throw new FauxnixParseError(
+        'fauxnix: grep -P pattern must be a literal so unsupported PCRE can be rejected; use grep -E for a dynamic pattern',
+      );
+    }
+    patExpr = psStr(pcreToDotNet(source));
+  } else if (!multiFixed) {
     if (regexpPats.length > 1) {
       patExpr = psStr(
         regexpPats.map((p) => '(?:' + (ere ? ereToDotNet(p) : breToDotNet(p)) + ')').join('|'),
@@ -341,7 +358,13 @@ const grep: Handler = (args) => {
     }
   } else {
     lines.push('$fx_pat = ' + patExpr);
-    if (word) lines.push("$fx_pat = '(?<!\\w)(?:' + $fx_pat + ')(?!\\w)'");
+    if (word) {
+      lines.push(
+        perl
+          ? "$fx_pat = '(?<![A-Za-z0-9_])(?:' + $fx_pat + ')(?![A-Za-z0-9_])'"
+          : "$fx_pat = '(?<!\\w)(?:' + $fx_pat + ')(?!\\w)'",
+      );
+    }
     lines.push(
       ci
         ? '$fx_re = New-Object System.Text.RegularExpressions.Regex($fx_pat, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)'
@@ -603,7 +626,9 @@ const grep: Handler = (args) => {
         scan.push('    }');
       } else {
         scan.push(
-          '    foreach ($fx_m in $fx_re.Matches($fx_l)) { fx-emitline $fx_i $fx_m.Value }',
+          perl
+            ? '    foreach ($fx_m in $fx_re.Matches($fx_l)) { if ($fx_m.Length -gt 0) { fx-emitline $fx_i $fx_m.Value } }'
+            : '    foreach ($fx_m in $fx_re.Matches($fx_l)) { fx-emitline $fx_i $fx_m.Value }',
         );
       }
     } else if (!onlyMatch) {
@@ -3812,6 +3837,7 @@ export const specs: CommandSpec[] = [
       { short: 'r', support: 'implemented' },
       { short: 'R', support: 'implemented' },
       { short: 'E', support: 'implemented' },
+      { short: 'P', long: '--perl-regexp', support: 'implemented' },
       { short: 'F', support: 'implemented' },
       { short: 'w', support: 'implemented' },
       { short: 'q', support: 'implemented' },

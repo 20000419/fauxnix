@@ -289,6 +289,7 @@ Effects: `read`
 | `-r` | flag | implemented |
 | `-R` | flag | implemented |
 | `-E` | flag | implemented |
+| `-P`, `--perl-regexp` | flag | implemented |
 | `-F` | flag | implemented |
 | `-w` | flag | implemented |
 | `-q` | flag | implemented |
