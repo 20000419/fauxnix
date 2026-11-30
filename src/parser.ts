@@ -12,6 +12,7 @@ import {
   WhileCommand,
   CaseCommand,
   CaseArm,
+  CaseTerminator,
   ShellCommand,
   Word,
   WordPart,
@@ -939,20 +940,21 @@ export function parseCommand(input: string): CommandList {
     (!!t && t.type === 'OP' && t.op === '&') ||
     (!!t && t.type === 'WORD' && !!t.parts && isUnquotedLiteral(t.parts, '&'));
 
+  /** `;&` / `;;&` — the `&` must be glued. A spaced `&` is not fallthrough. */
   const isCaseFallthrough = (): boolean => {
     const t = peek();
-    if (t.type !== 'OP') return false;
-    return (t.op === ';' || t.op === ';;') && isAmpWord(tokens[pos + 1]);
+    if (t.type !== 'OP' || (t.op !== ';' && t.op !== ';;')) return false;
+    const amp = tokens[pos + 1];
+    return !!amp && amp.tightLeft === true && isAmpWord(amp);
   };
 
   const throwUnexpectedDsemi = (): never => {
     throw new FauxnixParseError("fauxnix: syntax error near unexpected token `;;'");
   };
 
-  const throwCaseFallthrough = (): never => {
-    throw new FauxnixParseError(
-      'fauxnix: case fallthrough (;& / ;;&) is not supported; use ;; (no fallthrough) or duplicate the body',
-    );
+  const throwBareCaseAmp = (): never => {
+    const which = peek().op === ';;' ? ';;&' : ';&';
+    throw new FauxnixParseError("fauxnix: syntax error near unexpected token `" + which + "'");
   };
 
   /** Set by consumeListOp when the segment just parsed ended with `&`. */
@@ -977,8 +979,12 @@ export function parseCommand(input: string): CommandList {
     const t = peek();
     if (t.type !== 'OP') return null;
     if (t.op === '&') {
-      // inside a case arm, `;&` / `;;&` is fallthrough — report that, not background
-      if (stops && stops.has(';;')) throwCaseFallthrough();
+      // `;&` / `;;&` are consumed as case terminators, not here. A lone `&`
+      // inside an arm is still not a background job (bash would background
+      // the arm list; fauxnix does not).
+      if (stops && stops.has(';;')) {
+        throw new FauxnixParseError("fauxnix: syntax error near unexpected token `&'");
+      }
       // `cmd &` — background launch of the standalone pipeline just parsed.
       // bash backgrounds the whole && list; fauxnix scopes & to one segment,
       // so refuse mid-chain instead of silently narrowing the job.
@@ -998,7 +1004,10 @@ export function parseCommand(input: string): CommandList {
     }
     if (!(t.op === '&&' || t.op === '||' || isListSep(t.op))) return null;
     if (t.op === ';') {
-      if (stops && stops.has(';;') && isAmpWord(tokens[pos + 1])) return null;
+      if (stops && stops.has(';;') && isAmpWord(tokens[pos + 1])) {
+        if (tokens[pos + 1].tightLeft) return null;
+        throw new FauxnixParseError("fauxnix: syntax error near unexpected token `&'");
+      }
       next();
       if (peek().type === 'OP' && (peek().op === ';' || peek().op === ';;')) {
         throwUnexpectedDsemi();
@@ -1146,6 +1155,11 @@ export function parseCommand(input: string): CommandList {
       if (peek().op === ';' && tokens[pos + 1]?.type === 'OP' && (tokens[pos + 1]?.op === ';' || tokens[pos + 1]?.op === ';;')) {
         throwUnexpectedDsemi();
       }
+      // `a) ;&` — the `;` is the terminator, not an empty leading command.
+      if (stop.has(';;') && peek().op === ';' && isAmpWord(tokens[pos + 1])) {
+        if (tokens[pos + 1].tightLeft) break;
+        throw new FauxnixParseError("fauxnix: syntax error near unexpected token `&'");
+      }
       next();
     }
     while (peek().type !== 'EOF') {
@@ -1246,7 +1260,7 @@ export function parseCommand(input: string): CommandList {
   };
   const skipCaseSeps = (): void => {
     while (peek().type === 'OP' && isListSep(peek().op)) {
-      if (peek().op === ';' && isAmpWord(tokens[pos + 1])) break;
+      if (isCaseFallthrough()) break;
       next();
     }
   };
@@ -1300,15 +1314,21 @@ export function parseCommand(input: string): CommandList {
     const arms: CaseArm[] = [];
     skipCaseSeps();
     while (peek().type !== 'EOF' && peekKw() !== 'esac') {
-      if (isCaseFallthrough()) throwCaseFallthrough();
+      if (peek().type === 'OP' && peek().op === '&') {
+        throw new FauxnixParseError("fauxnix: syntax error near unexpected token `&'");
+      }
+      if (isCaseFallthrough()) throwBareCaseAmp();
       const patterns = parseCasePatterns();
       const body = parseListUntil(['esac', ';;']);
-      if (isCaseFallthrough()) throwCaseFallthrough();
-      if (peek().type === 'OP' && peek().op === ';;') {
+      let term: CaseTerminator = ';;';
+      if (isCaseFallthrough()) {
+        term = peek().op === ';;' ? ';;&' : ';&';
         next();
-        if (isAmpWord(peek())) throwCaseFallthrough();
+        next();
+      } else if (peek().type === 'OP' && peek().op === ';;') {
+        next();
       }
-      arms.push({ patterns, body });
+      arms.push({ patterns, body, term });
       skipCaseSeps();
     }
     expectKw('esac');

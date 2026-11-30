@@ -1177,6 +1177,9 @@ let stageSeq = 0;
 /** Unique suffix for generated pipeline wrappers and their local status arrays. */
 let pipelineSeq = 0;
 
+/** Unique suffix for case-fallthrough temps (nested cases must not share them). */
+let caseFtSeq = 0;
+
 export interface PipelineParts {
   /** Generated function definitions (empty for single commands). */
   defs: string;
@@ -1239,7 +1242,15 @@ function translateIf(cmd: IfCommand, translation: TranslationContext): string {
   return lines.join('\n');
 }
 
+function caseUsesFallthrough(cmd: CaseCommand): boolean {
+  for (const arm of cmd.arms) {
+    if (arm.term === ';&' || arm.term === ';;&') return true;
+  }
+  return false;
+}
+
 function translateCase(cmd: CaseCommand, translation: TranslationContext): string {
+  if (caseUsesFallthrough(cmd)) return translateCaseFallthrough(cmd, translation);
   const lines = ['$script:fx_exit = 0', '$fx_cw = ' + exprOfWord(cmd.word)];
   for (let i = 0; i < cmd.arms.length; i++) {
     const arm = cmd.arms[i];
@@ -1253,6 +1264,59 @@ function translateCase(cmd: CaseCommand, translation: TranslationContext): strin
       lines.push('  $script:fx_exit = 0');
       for (const l of body.split('\n')) lines.push(l ? '  ' + l : l);
     }
+    lines.push('}');
+  }
+  return lines.join('\n');
+}
+
+/**
+ * `;&` / `;;&` cannot be if/elseif: a taken arm may run the next body with
+ * no pattern test, or resume testing later patterns against the original
+ * word. Flags, not a loop — `break` / `continue` in an arm must still hit
+ * the enclosing for/while.
+ */
+function translateCaseFallthrough(cmd: CaseCommand, translation: TranslationContext): string {
+  const id = caseFtSeq++;
+  const w = '$fx_cft' + id + '_w';
+  const go = '$fx_cft' + id + '_go';
+  const on = '$fx_cft' + id + '_on';
+  const hit = '$fx_cft' + id + '_hit';
+  const lines = [
+    '$script:fx_exit = 0',
+    w + ' = ' + exprOfWord(cmd.word),
+    go + ' = $false',
+    on + ' = $true',
+  ];
+  for (const arm of cmd.arms) {
+    const pats = arm.patterns.map((p) => exprOfWord(p)).join(',');
+    lines.push('if (' + on + ') {');
+    lines.push('  ' + hit + ' = $false');
+    // `;&` sets go: the next pattern must not run (bash does not expand it).
+    lines.push('  if (' + go + ') { ' + hit + ' = $true }');
+    lines.push('  elseif (fx-casematch ' + w + ' @(' + pats + ')) { ' + hit + ' = $true }');
+    lines.push('  if (' + hit + ') {');
+    // Taken arm, including an empty one, adopts status 0 until its body
+    // says otherwise (`true` / `:` emit no statement). An empty arm does
+    // not update $? — only a command that actually ran does.
+    lines.push('    $script:fx_exit = 0');
+    if (arm.body.segments.length > 0) {
+      const body = translateListInline(arm.body, translation);
+      if (body) {
+        for (const l of body.split('\n')) lines.push(l ? '    ' + l : l);
+      }
+      lines.push('    $fx_prev = [string]$script:fx_exit');
+    }
+    if (arm.term === ';&') {
+      lines.push('    ' + go + ' = $true');
+    } else if (arm.term === ';;&') {
+      lines.push('    ' + go + ' = $false');
+    } else {
+      lines.push('    ' + go + ' = $false');
+      lines.push('    ' + on + ' = $false');
+    }
+    lines.push('  } else {');
+    lines.push('    ' + go + ' = $false');
+    lines.push('  }');
     lines.push('}');
   }
   return lines.join('\n');

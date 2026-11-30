@@ -11,7 +11,7 @@
  *   - command substitution: $(...) and `...` (recursively translated)
  *   - arithmetic expansion: $((...)) (existing fx-arith engine)
  *   - env assignment prefix: VAR=value cmd
- *   - control:              if/then/elif/else/fi, for-in, while/until, case
+ *   - control:              if/then/elif/else/fi, for-in, while/until, case (;; ;& ;;;&)
  *   - array assignment:     A=(x y z)  (sidecar FAUXNIX_ARRS)
  *
  * Explicitly unsupported (parser throws a helpful FauxnixError):
@@ -65,9 +65,13 @@ export interface WhileCommand {
   redirects: Redirect[];
 }
 
+/** `;;` stop, `;&` run the next body with no pattern test, `;;&` keep matching. */
+export type CaseTerminator = ';;' | ';&' | ';;&';
+
 export interface CaseArm {
   patterns: Word[];
   body: CommandList;
+  term: CaseTerminator;
 }
 
 export interface CaseCommand {
