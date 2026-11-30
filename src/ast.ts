@@ -12,6 +12,7 @@
  *   - arithmetic expansion: $((...)) (existing fx-arith engine)
  *   - env assignment prefix: VAR=value cmd
  *   - control:              if/then/elif/else/fi, for-in, while/until, case
+ *   - functions:            name() { ...; } and function name { ...; }
  *   - array assignment:     A=(x y z)  (sidecar FAUXNIX_ARRS)
  *
  * Explicitly unsupported (parser throws a helpful FauxnixError):
@@ -33,7 +34,7 @@ export interface ListSegment {
   background?: boolean;
 }
 
-export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand;
+export type ShellCommand = SimpleCommand | IfCommand | ForCommand | WhileCommand | CaseCommand | FunctionCommand;
 
 export interface Pipeline {
   kind: 'Pipeline';
@@ -74,6 +75,14 @@ export interface CaseCommand {
   kind: 'Case';
   word: Word;
   arms: CaseArm[];
+  redirects: Redirect[];
+}
+
+/** Bash function. Body runs in the current shell; plain assignments stay global. */
+export interface FunctionCommand {
+  kind: 'Function';
+  name: string;
+  body: CommandList;
   redirects: Redirect[];
 }
 
