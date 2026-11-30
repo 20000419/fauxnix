@@ -977,7 +977,8 @@ describe.skipIf(!hasPs)(`integration (real ${selectedPowerShell.executable})`, {
     expect((await run('[[ 3 =~ ^3$ ]]; seq "${BASH_REMATCH[@]}"')).stdout.trim()).toBe('1\n2\n3');
     writeFileSync(join(dir, 'abc'), 'X', 'utf8');
     writeFileSync(join(dir, 'b'), 'Y', 'utf8');
-    expect((await run('[[ abc =~ ^a(.)c$ ]]; cat "${BASH_REMATCH[@]}"')).stdout.trim()).toBe('X\nY');
+    // GNU cat concatenates raw bytes: files "X" and "Y" (no trailing newline) are "XY".
+    expect((await run('[[ abc =~ ^a(.)c$ ]]; cat "${BASH_REMATCH[@]}"')).stdout.trim()).toBe('XY');
     await run('unset BASH_REMATCH');
     expect((await run('unset X; ${X[@]}')).exitCode).toBe(0);
     expect((await run('unset X; ${X[@]} echo ok')).stdout.trim()).toBe('ok');

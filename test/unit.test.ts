@@ -506,20 +506,22 @@ describe('parser', () => {
     expect(() => parse('cat 2<< EOF\nx\nEOF')).toThrow(/fd-numbered heredoc/);
   });
 
-  it('rejects functions/background with an alternative (U-3); while/until/case are implemented', () => {
-    // while/until landed in #182, case in #190 — they execute, not reject
+  it('parses functions and still rejects a bare background (U-3); while/until/case are implemented', () => {
+    // while/until landed in #182, case in #190, functions in this change — they execute, not reject
     expect(() => parse('while true; do echo x; done')).not.toThrow();
     expect(() => parse('until false; do echo x; done')).not.toThrow();
     expect(() => parse('case x in a) echo a;; esac')).not.toThrow();
-    expect(() => parse('function foo { echo x; }')).toThrow(/functions/);
-    expect(() => parse('foo() { echo x; }')).toThrow(/functions/);
-    expect(() => parse('foo () { echo x; }')).toThrow(/functions/);
+    expect(() => parse('function foo { echo x; }')).not.toThrow();
+    expect(() => parse('foo() { echo x; }')).not.toThrow();
+    expect(() => parse('foo () { echo x; }')).not.toThrow();
+    expect(() => parse('foo() ( echo x )')).toThrow(/function body must be/);
     // background & is implemented (see background-jobs suites); a bare
     // leading & with no command still fails loud
     expect(() => parse('echo hi &')).not.toThrow();
     expect(() => parse('& echo hi')).toThrow(/background/);
-    expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).toThrow(/C-style for/);
-    expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).toThrow(/for x in/);
+    // C-style for is implemented (see cstyle-for suites); for-in is unchanged
+    expect(() => parse('for ((i=0;i<3;i++)); do echo x; done')).not.toThrow();
+    expect(() => parse('for x in a b; do echo x; done')).not.toThrow();
   });
 
   it('rejects trailing && / || instead of dropping them', () => {
@@ -905,7 +907,7 @@ describe('translator', () => {
     expect(stdin).toContain('function fx-readlines');
     const arith = translateCommandList(parse('echo $((1+1))'))[0];
     expect(arith.body).toContain('fx-arith');
-    expect(arith.script).toContain('function fx-arith');
+    expect(arith.script).toContain('function script:fx-arith');
     expect(echo).not.toContain('function fx-arith');
   });
 
