@@ -636,12 +636,31 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
       return { part: { kind: 'Var', name: inner }, next: nextPos };
     }
 
-    const sub = inner.match(/^([A-Za-z_][A-Za-z0-9_]*)\[([0-9]+|@|\*)\]$/);
+    const sub = inner.match(/^([A-Za-z_][A-Za-z0-9_]*)\[([0-9]+|@|\*)\](.*)$/);
     if (sub) {
-      return { part: { kind: 'Var', name: sub[1], index: sub[2] }, next: nextPos };
-    }
-
-    if (/^[A-Za-z_][A-Za-z0-9_]*\[([0-9]+|@|\*)\]/.test(inner)) {
+      const nm = sub[1];
+      const index = sub[2];
+      const rest = sub[3];
+      if (rest === '') {
+        return { part: { kind: 'Var', name: nm, index }, next: nextPos };
+      }
+      // ${name[@]:offset} / ${name[@]:offset:length}. `+` / `-` glued to the colon
+      // are :+ / :-. Bash requires a space before a signed offset.
+      if (index === '@' && rest.startsWith(':')) {
+        const after = rest.slice(1);
+        let t = 0;
+        while (t < after.length && (after[t] === ' ' || after[t] === '\t')) t++;
+        const lead = t < after.length ? after[t] : '';
+        const hadSpace = t > 0;
+        const paramLead =
+          lead === '?' || lead === '=' || ((lead === '+' || lead === '-') && !hadSpace);
+        if (!paramLead && lead !== '') {
+          const sl = parseSliceSpec(after);
+          if (sl) {
+            return { part: { kind: 'Var', name: nm, index: '@', slice: sl }, next: nextPos };
+          }
+        }
+      }
       throw new FauxnixParseError(
         'fauxnix: ${name[@]:offset:length} subarray slice is not supported; use ${name:offset:length} on a scalar or ${name[i]} per element',
       );
