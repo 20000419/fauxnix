@@ -388,9 +388,12 @@ describe('parser', () => {
     expect(c.arms[0].patterns.map(wordToString)).toEqual(['*']);
   });
 
-  it('rejects case fallthrough ;& / ;;&', () => {
-    expect(() => parse('case x in x) echo HIT;& esac')).toThrow(/case fallthrough/);
-    expect(() => parse('case x in x) echo HIT;;& esac')).toThrow(/case fallthrough/);
+  it('parses case fallthrough ;& / ;;&', () => {
+    const list = parse('case x in a) echo A;; b) echo B;& c) echo C;;& esac');
+    const c = list.segments[0].pipeline.commands[0];
+    expect(c.kind).toBe('Case');
+    if (c.kind !== 'Case') return;
+    expect(c.arms.map((a) => a.term)).toEqual([';;', ';&', ';;&']);
   });
 
   it('rejects case in a pipeline', () => {

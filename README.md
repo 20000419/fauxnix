@@ -277,7 +277,7 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
 - `tail -f`, `eval`, `alias`, `env -i`/`--ignore-environment`, and
   output/fd redirects on a non-last pipeline stage are rejected with operation-specific,
   actionable error messages instead of misbehaving. Per-stage `<` remains supported.
-  (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;` only),
+  (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;`, `;&`, `;;&`),
   backtick substitution, `command -v`, pipeline `read`, dotenv-style `source`, word-level
   `$((...))` arithmetic expansion, `A=(x y z)` arrays, and `${name//pat/str}` /
   `${name:off:len}` are supported. Heredocs are supported — `<<TAG`, `<<-TAG` (tab

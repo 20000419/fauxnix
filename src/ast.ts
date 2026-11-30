@@ -75,7 +75,11 @@ export interface WhileCommand {
 export interface CaseArm {
   patterns: Word[];
   body: CommandList;
+  /** `;;` stop, `;&` run the next body with no pattern test, `;;&` keep matching. */
+  term: CaseTerminator;
 }
+
+export type CaseTerminator = ';;' | ';&' | ';;&';
 
 export interface CaseCommand {
   kind: 'Case';
