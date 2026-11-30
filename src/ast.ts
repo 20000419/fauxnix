@@ -144,8 +144,8 @@ export type WordPart =
       kind: 'Var';
       name: string;
       index?: string;
-      /** `${name:-word}` / `${name:+word}` / `${name:?word}` (and non-colon). */
-      param?: { op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?'; word: string };
+      /** `${name:-word}` / `${name:=word}` / `${name:+word}` / `${name:?word}` (and non-colon `=` / `-` / `+` / `?`). */
+      param?: { op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?' | '='; word: string };
       /** `${#name}` / `${#name[@]}` — string/array length expansion. */
       length?: boolean;
       /** `${name/pat/str}` (first) / `${name//pat/str}` (global). Pattern is a bash glob. */
