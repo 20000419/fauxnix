@@ -66,6 +66,11 @@ describe.skipIf(!runnable)('session HOME / quote-aware globbing / literal creati
   it('touch never creates a PowerShell provider object (Env:)', async () => {
     const result = await run("touch 'Env:\\FAUXNIX_TRAP'");
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toBe("touch: cannot touch 'Env:\\FAUXNIX_TRAP': No such file or directory\n");
+    // Desktop maps this provider path to Win32 2/3 (ENOENT); pwsh maps it to
+    // 123 (ERROR_INVALID_NAME → Invalid argument). Both must remain a failure
+    // and must not create the Env: variable (#297, #255).
+    expect(result.stderr).toMatch(
+      /^touch: cannot touch 'Env:\\FAUXNIX_TRAP': (No such file or directory|Invalid argument)\n$/,
+    );
   });
 });

@@ -265,7 +265,7 @@ const unset: Handler = (args) => {
     '$fx_ns = ' + textArgs(names),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_n -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { [Console]::Error.WriteLine(\"bash: unset: '\" + $fx_n + \"': not a valid identifier\"); $script:fx_exit = 1; continue }",
-    "  Remove-Item -LiteralPath ('Env:\\' + $fx_n) -ErrorAction SilentlyContinue",
+    "  Remove-Item -LiteralPath ('Env:\\' + $fx_n) -Confirm:$false -ErrorAction SilentlyContinue",
     "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) -join ';')",
     "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) + $fx_n) -join ';')",
     '  ' + emitSetValDelRuntime('$fx_n'),
@@ -1207,7 +1207,7 @@ const FX_TNK_FN = [
   '  $n = [string]$n',
   '  $fx_ev = Get-ChildItem Env: | Where-Object { $_.Name -ceq $n } | Select-Object -First 1',
   '  $nm = if ($fx_ev) { $fx_ev.Name } else { $n }',
-  "  Set-Item -LiteralPath ('Env:' + $nm) -Value ([string][long]$v)",
+  "  Set-Item -LiteralPath ('Env:' + $nm) -Value ([string][long]$v) -Confirm:$false",
   '  fx-arrdrop $n',
   "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
   "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
@@ -2731,7 +2731,7 @@ const readCmd: Handler = (args, ctx) => {
     ctx.hasStdin ? '' : '$script:fx_exit = 1',
     names.length === 1
       ? [
-          "Set-Item -LiteralPath ('Env:\\' + " + psStr(first) + ') -Value $fx_line',
+          "Set-Item -LiteralPath ('Env:\\' + " + psStr(first) + ') -Value $fx_line -Confirm:$false',
           " $n = " + psStr(first),
           " $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
           " $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
@@ -2744,7 +2744,7 @@ const readCmd: Handler = (args, ctx) => {
           'foreach ($fx_i in 0..' + (names.length - 1) + ') {',
           '  $n = @(' + names.map(psStr).join(',') + ')[$fx_i]',
           "  $fx_v = $(if ($fx_i -lt $fx_fs.Count) { [string]$fx_fs[$fx_i] } else { '' })",
-          "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $fx_v",
+          "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $fx_v -Confirm:$false",
           "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
           "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
           '  fx-arrdrop $n',
@@ -2802,7 +2802,7 @@ const source: Handler = (args) => {
       ' -and $fx_v[$fx_v.Length-1] -eq ' +
       q("'") +
       '))) { $fx_v = $fx_v.Substring(1, $fx_v.Length - 2) }',
-    "    Set-Item -LiteralPath ('Env:\\' + $fx_n) -Value $fx_v",
+    "    Set-Item -LiteralPath ('Env:\\' + $fx_n) -Value $fx_v -Confirm:$false",
     "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) + $fx_n) -join ';')",
     "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) -join ';')",
     '    fx-arrdrop $fx_n',
