@@ -1,5 +1,64 @@
 # Changelog
 
+## v2.3.0 — 2026-11-30
+
+Language-surface release: seventeen features over v2.2.0 — heredocs, background jobs, bash
+functions, and the largest single-day command-parity push in the project's history (a
+15-parallel-PR campaign, #275–#289, each verified against the Git Bash GNU oracle before
+merging). Tests 1469 → 1936; differential corpus 270 → 404 cases.
+
+**New language constructs**
+
+- **Heredocs** (#270): `<<TAG`, `<<-TAG` (leading-tab stripping), `<<'TAG'` (literal).
+  Unquoted bodies expand `$var`/`${...}`/`$(cmd)` per line; backslash escapes and backticks
+  fail loud pointing at the quoted form. Multiple heredocs: bodies consumed in order, last
+  wins as stdin (bash). Bodies never parse as commands.
+- **Background jobs** (#272): `cmd &` runs the pipeline in its own PowerShell process;
+  `$!` reports the PID; `wait` / `wait <pid>` collect with bash exit semantics (0 / child
+  code / 127). Honest boundaries: no job control, `&` scoped to one standalone command,
+  output redirects and stdin feeds with `&` fail loud, unredirected output is discarded.
+- **Shell functions** (#287): `name() { …; }` and `function name`, recursion, dynamic
+  `local`, and `return`. Plain assignments inside a function stay global (bash semantics).
+  Still fail-loud: `export -f`, `unset -f`, subshell bodies, overriding builtins.
+- **C-style `for ((init; cond; step))`** (#280) via the fx-arith engine; `break N` /
+  `continue N` stay unsupported.
+- **Case fallthrough** (#275): `;&` runs the next arm's body with no pattern test, `;;&`
+  resumes matching later patterns — flags, not a loop, so `break`/`continue` still hit
+  the enclosing loop.
+- **Scalar and array `+=`** (#278): `A+=x` appends, `A+=(y z)` appends elements,
+  `((expr))` as a bare arithmetic command. No `declare -i`: `A+=2` is string concat.
+- **`${name[@]:offset:length}`** (#276): subarray slices with negative offsets;
+  `${name[*]:…}` and `${name[i]:offset:length}` stay rejected.
+- **`while read` as a pipeline stage** (#282): `cat f | while read x; do …; done`,
+  including `read -r` and field splitting. Partial tail lines skip the body like bash
+  (single-object streams still enter once — documented deviation).
+
+**Command parity**
+
+- **awk control flow and builtins** (#284, #288): `if/else`, `while`, C-style `for`,
+  ternary; `sub`/`gsub`/`split`/`sprintf`/`index`/`int`/`length` with mutation semantics.
+- **`grep -P`** (#285): conservative PCRE→.NET translation (named groups, `\d` classes,
+  lookbehind); unrecognized PCRE constructs fail loud.
+- **Glob operands for `du`/`find`/`touch`/`chmod`/`chown`** (#283): unquoted `*` expands,
+  quoted stays literal; `ln` creates literal paths.
+
+**Correctness and infrastructure**
+
+- **Pipe transport fixes** (#286, closes #271): trailing newlines survive line-oriented
+  stages (`echo hi | cat | wc -c` = 3 like GNU; chained-cat md5sum byte-identical), and
+  native passthrough stdin no longer gets a UTF-8 BOM (`echo x | od -c` is clean).
+- **GA launcher stub pipeline** (#273, #274, #281): `native/facade-stub.c` (63 KB
+  replaces the ~85 MB SEA copy), MSVC x64 + ARM64 CI builds with SHA256SUMS and a routing
+  round-trip smoke, release fetch script with checksum verification, and the facade-parity
+  benchmark (T6/T7 gate). Code signing remains a documented no-op pending a certificate.
+- **`doctor --strict`** (#279): harness/facade anomalies fold into the exit code;
+  LanguageMode and effective ExecutionPolicy reported; spawn-safe launcher recognized
+  under custom server keys.
+- **Differential corpus 270 → 404** (#277), all oracle-generated; divergences recorded,
+  not silently accepted.
+
+1990 tests listed (1936 passed on this Windows host). npm: `npm i -g fauxnix-cli`
+
 ## v2.2.0 — 2026-11-06
 
 Safety and parity release, driven by the six-issue external audit (#255–#260) with five
