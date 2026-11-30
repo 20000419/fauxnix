@@ -52,16 +52,42 @@ interface LauncherInputs {
   stubHash: string | null;
 }
 
+/**
+ * Stable cache written by scripts/fetch-stub.mjs when FAUXNIX_FACADE_STUB is
+ * unset: `%LOCALAPPDATA%\fauxnix\stub\bash-<arch>.exe` (USERPROFILE fallback).
+ * The fetch script prints `FAUXNIX_FACADE_STUB=<path>` for an explicit override.
+ */
+export function defaultFacadeStubPath(
+  env: NodeJS.ProcessEnv = process.env,
+  arch: string = process.arch,
+): string | null {
+  if (arch !== 'x64' && arch !== 'arm64') return null;
+  const base = env['LOCALAPPDATA'] || env['USERPROFILE'];
+  if (!base) return null;
+  return join(base, 'fauxnix', 'stub', `bash-${arch}.exe`);
+}
+
+function resolveFacadeStub(env: NodeJS.ProcessEnv): string | null {
+  const explicit = env['FAUXNIX_FACADE_STUB'];
+  if (explicit) {
+    const stubPath = resolve(explicit);
+    if (!existsSync(stubPath)) {
+      throw new Error(`fauxnix: FAUXNIX_FACADE_STUB does not exist: ${stubPath}`);
+    }
+    return stubPath;
+  }
+  const fetched = defaultFacadeStubPath(env);
+  if (fetched && existsSync(fetched)) return fetched;
+  return null;
+}
+
 function launcherInputs(env: NodeJS.ProcessEnv): LauncherInputs {
   // src/ and dist/ are both one level below the package root.
   const bundle = new URL('../dist/facade-sea.cjs', import.meta.url);
   if (!existsSync(bundle)) {
     throw new Error('fauxnix: dist/facade-sea.cjs is missing — run npm run build first');
   }
-  const stubPath = env['FAUXNIX_FACADE_STUB'] ? resolve(env['FAUXNIX_FACADE_STUB']) : null;
-  if (stubPath && !existsSync(stubPath)) {
-    throw new Error(`fauxnix: FAUXNIX_FACADE_STUB does not exist: ${stubPath}`);
-  }
+  const stubPath = resolveFacadeStub(env);
   return {
     formatVersion: 1,
     packageVersion,
@@ -131,9 +157,10 @@ export async function buildLauncher(env: NodeJS.ProcessEnv = process.env): Promi
   rmSync(markerPath(dir), { force: true });
 
   // GA path (RFC #224 Option B): a small prebuilt stub that forwards argv to
-  // this installation's node + bundle. Its build/signing pipeline is tracked
-  // separately; when FAUXNIX_FACADE_STUB points at a stub binary, install it
-  // with a routing config instead of the ~85 MB SEA copy.
+  // this installation's node + bundle. scripts/fetch-stub.mjs verifies the
+  // release asset and writes it to FAUXNIX_FACADE_STUB or the stable cache
+  // (defaultFacadeStubPath). Either one is installed here with a routing
+  // config instead of the ~85 MB SEA copy.
   if (inputs.stubPath) {
     rmSync(exePath, { force: true });
     copyFileSync(inputs.stubPath, exePath);
@@ -207,6 +234,12 @@ export async function installClaudeShell(env: NodeJS.ProcessEnv = process.env): 
   const lines: string[] = [];
   const exePath = await buildLauncher(env);
   lines.push(`launcher ready: ${exePath}`);
+  try {
+    const marker = JSON.parse(readFileSync(markerPath(launcherDir(env)), 'utf8')) as { mode?: string; stubPath?: string };
+    if (marker.mode === 'stub' && marker.stubPath) lines.push(`using facade stub: ${marker.stubPath}`);
+  } catch {
+    /* the launcher path above is the contract; the marker note is best-effort */
+  }
   const prev = await getUserEnv(SHELL_ENV);
   if (prev && prev !== exePath) {
     const dir = launcherDir(env);
