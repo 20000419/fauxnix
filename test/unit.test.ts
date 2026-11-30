@@ -295,12 +295,16 @@ describe('parser', () => {
     expect(cmd.args[1][0].slice).toBeUndefined();
   });
 
-  it('rejects ${name/#} / non-@ subscript slices with an alternative; A+=(x) is implemented (#278)', () => {
+  it('rejects ${name/#} and ${name[*]:…}; A+=(x) and ${A[0]:1:2} are implemented', () => {
     expect(() => parse('A+=(x)')).not.toThrow();
     expect(() => parse('echo ${X/#a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     expect(() => parse('echo ${X/%a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
-    // ${A[@]:off:len} is fx-arrslice. Element and * slices stay rejected.
-    expect(() => parse('echo ${A[0]:1:2}')).toThrow(/\$\{name:offset:length\}/);
+    // ${A[@]:off:len} is fx-arrslice. ${A[0]:off:len} is an element substring.
+    // * slices and glued :- on @ stay rejected.
+    const el = firstSimpleCommand(parse('echo ${A[0]:1:2}'));
+    expect(el.args[0]).toEqual([
+      { kind: 'Var', name: 'A', index: '0', slice: { offset: '1', length: '2' } },
+    ]);
     expect(() => parse('echo ${A[*]:1:2}')).toThrow(/\$\{name:offset:length\}/);
     expect(() => parse('echo ${A[@]:-1}')).toThrow(/\$\{name:offset:length\}/);
   });
