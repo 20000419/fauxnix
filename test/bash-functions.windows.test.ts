@@ -135,4 +135,18 @@ describe.skipIf(!runnable)('bash functions on Windows', { timeout: 60000 }, () =
     expect(called.exitCode, called.stderr).toBe(0);
     expect(called.stdout).toBe('persisted\n');
   });
+
+  it('command skips a session function; command -v still names it (#299)', async () => {
+    const skipped = await run('fn_cmdskip() { echo from-fn; }; command fn_cmdskip; echo status:$?');
+    expect(skipped.exitCode, skipped.stderr).toBe(0);
+    expect(skipped.stdout).toBe('status:127\n');
+    expect(skipped.stdout).not.toContain('from-fn');
+    expect(skipped.stderr).toContain('command not found');
+    const calledAgain = await run('fn_cmdskip');
+    expect(calledAgain.exitCode, calledAgain.stderr).toBe(0);
+    expect(calledAgain.stdout).toBe('from-fn\n');
+    const identify = await run('command -v fn_cmdskip; command -V fn_cmdskip');
+    expect(identify.exitCode, identify.stderr).toBe(0);
+    expect(identify.stdout).toBe('fn_cmdskip\nfn_cmdskip is a function\n');
+  });
 });

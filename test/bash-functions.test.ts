@@ -103,4 +103,20 @@ describe('bash function translation', () => {
   it('rejects local inside a command substitution', () => {
     expect(() => bodyOf('foo() { x=$(local A=1); }')).toThrow(/local inside/);
   });
+
+  it('lets command skip function dispatch and still name a function with -v (#299)', () => {
+    const run = bodyOf('command foo');
+    expect(run).toContain('fx-native');
+    expect(run).not.toContain('fx-fncall');
+    expect(run).not.toContain('fx_fnmap');
+    const bare = bodyOf('foo');
+    expect(bare).toContain('fx-fncall');
+    const dyn = bodyOf('command "$NAME"');
+    expect(dyn).toContain('fx-native $fx_dn');
+    expect(dyn).not.toContain('fx-fncall');
+    expect(bodyOf('command -v foo')).toContain('fx_fnmap');
+    expect(bodyOf('command -v foo')).not.toContain('is a function');
+    expect(bodyOf('command -V foo')).toContain('is a function');
+    expect(bodyOf('command -v echo')).toContain('/usr/bin/');
+  });
 });
