@@ -168,6 +168,11 @@ function assertPureShellCommand(command: ShellCommand): void {
     return;
   }
   if (command.kind === 'For') {
+    if (command.cstyle) {
+      assertPureWord(command.cstyle.init);
+      assertPureWord(command.cstyle.cond);
+      assertPureWord(command.cstyle.step);
+    }
     for (const word of command.words) assertPureWord(word);
     assertPureCommandList(command.body);
     return;
@@ -545,6 +550,52 @@ function arithSourceExpr(parts: WordPart[]): string {
     return psStr(parts.map((p) => p.text).join(''));
   }
   return interpolatedWordExpr(parts, true);
+}
+
+function arithClauseBlank(parts: WordPart[]): boolean {
+  return parts.every((p) => p.kind === 'Text' && p.text.trim() === '');
+}
+
+/** Same `bash: …: integer expression expected` diagnostic as arithExpr. */
+function arithFailStmt(src: string, errVar: string): string {
+  return (
+    "[Console]::Error.WriteLine(('bash: ' + [string](" +
+    src +
+    ") + ': integer expression expected')); " +
+    errVar +
+    ' = 1; $script:fx_exit = 1'
+  );
+}
+
+/** Side-effecting init/step. Blank clause is a no-op (not fx-arith '' which is 0). */
+function arithEffect(parts: WordPart[], errVar: string): string {
+  if (arithClauseBlank(parts)) return '$null';
+  const src = arithSourceExpr(parts);
+  return (
+    '$null = $(try { [void](fx-arith (' +
+    src +
+    ')) } catch { ' +
+    arithFailStmt(src, errVar) +
+    ' })'
+  );
+}
+
+/**
+ * Condition expression: non-zero is true, blank is true (bash `for ((;;))`).
+ * `errVar` stops the loop after an earlier init/step failure.
+ */
+function arithCond(parts: WordPart[], errVar: string): string {
+  if (arithClauseBlank(parts)) {
+    return '$(if (' + errVar + ' -ne 0) { $false } else { $true })';
+  }
+  const src = arithSourceExpr(parts);
+  return (
+    '$(if (' + errVar + ' -ne 0) { $false } else { try { ([long](fx-arith (' +
+    src +
+    '))) -ne 0 } catch { ' +
+    arithFailStmt(src, errVar) +
+    '; $false } })'
+  );
 }
 
 /** Literal text of a word when it contains no interpolation, else null. */
@@ -1232,6 +1283,9 @@ let stageSeq = 0;
 /** Unique suffix for generated pipeline wrappers and their local status arrays. */
 let pipelineSeq = 0;
 
+/** Per-loop flag names so nested C-style fors do not share an error bit. */
+let cforSeq = 0;
+
 export interface PipelineParts {
   /** Generated function definitions (empty for single commands). */
   defs: string;
@@ -1316,7 +1370,44 @@ function translateCase(cmd: CaseCommand, translation: TranslationContext): strin
   return lines.join('\n');
 }
 
+function translateCStyleFor(cmd: ForCommand, translation: TranslationContext): string {
+  const cs = cmd.cstyle!;
+  const id = cforSeq++;
+  const errVar = '$fx_aerr' + id;
+  const ranVar = '$fx_cran' + id;
+  // PowerShell `for` runs its iterator on `continue` and skips it on `break`,
+  // matching bash's third expression. Clauses go through fx-arith, not PS math.
+  const lines = [
+    errVar + ' = 0',
+    ranVar + ' = $false',
+    'for (' +
+      arithEffect(cs.init, errVar) +
+      '; ' +
+      arithCond(cs.cond, errVar) +
+      '; ' +
+      arithEffect(cs.step, errVar) +
+      ') {',
+    '  $script:fx_exit = 0',
+    '  try {',
+  ];
+  for (const l of withLoopBody(() => translateListInline(cmd.body, translation)).split('\n')) {
+    lines.push(l ? '    ' + l : l);
+  }
+  lines.push(
+    '  } finally {',
+    '    ' + ranVar + ' = $true',
+    '    $fx_prev = [string]$script:fx_exit',
+    '  }',
+    '}',
+    // A loop that never enters leaves status 0 (bash). An arithmetic error
+    // already set fx_exit and must not be cleared.
+    'if (-not ' + ranVar + ' -and ' + errVar + ' -eq 0) { $script:fx_exit = 0 }',
+  );
+  return lines.join('\n');
+}
+
 function translateFor(cmd: ForCommand, translation: TranslationContext): string {
+  if (cmd.cstyle) return translateCStyleFor(cmd, translation);
   const n = cmd.name.replace(/'/g, "''");
   const lines = [
     '$fx_for = ' + argListExpr(cmd.words),
