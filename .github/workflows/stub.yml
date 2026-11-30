@@ -1,14 +1,17 @@
 # Facade stub build pipeline (RFC #224 Option B GA, #242)
 #
 # Builds native/facade-stub.c for x64 and ARM64 with MSVC, emits SHA256SUMS,
-# and attaches the artifacts to the run. Release publishing (attaching to a
-# GitHub release / platform packages) stays manual until the RFC's benchmark
-# gate (T6/T7) passes.
+# attaches the artifacts to the run and (on v* tags) to the GitHub Release,
+# and generates GitHub artifact attestations (build provenance): the fetch
+# script verifies them with `gh attestation verify`, tying authenticity to
+# this repository's workflow identity — no purchased certificate needed.
 #
-# Code signing is intentionally a documented no-op: the GA bar requires no
-# unsigned binaries in the distribution path, and signing needs a
-# maintainer-held certificate. To enable: provide a certificate (secret or
-# HSM), then replace the SIGN placeholder below with signtool, e.g.
+# Authenticity chain (decision A on #242):
+#   1. SHA256SUMS — integrity (transport corruption)
+#   2. attestation — provenance (the binary came from THIS repo's CI; a repo
+#      compromise that swaps binaries also breaks the attestation)
+# A maintainer-held code signing certificate (signtool) can still be added on
+# top later; the placeholder stays documented below.
 #   signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /n <subject> bash-<arch>.exe
 name: stub
 
@@ -19,6 +22,8 @@ on:
 
 permissions:
   contents: write
+  attestations: write
+  id-token: write
 
 jobs:
   build:
@@ -75,7 +80,30 @@ jobs:
           $out = & "$dir\bash.exe" -c 'echo stub-smoke-ok' | Select-Object -First 1
           if ($out -ne 'stub-smoke-ok') { Write-Error "stub smoke failed: $out"; exit 1 }
 
+      # Build provenance: `gh attestation verify <exe> -R 20000419/fauxnix`
+      # confirms these exact binaries were built by this workflow.
+      - uses: actions/attest-build-provenance@v1
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist-stub/bash-x64.exe
+            dist-stub/bash-arm64.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: facade-stub
           path: dist-stub/
+
+      # On v* tags: attach the binaries + SHA256SUMS to the release so
+      # scripts/fetch-stub.mjs can download them without auth.
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${env:GITHUB_REF_NAME}"
+          foreach ($f in 'bash-x64.exe','bash-arm64.exe','SHA256SUMS') {
+            gh release upload $tag "dist-stub\$f" --clobber --repo "$env:GITHUB_REPOSITORY"
+            if ($LASTEXITCODE -ne 0) { Write-Error "upload $f failed"; exit 1 }
+          }
