@@ -128,7 +128,7 @@ export type WordPart =
       length?: boolean;
       /** `${name/pat/str}` (first) / `${name//pat/str}` (global). Pattern is a bash glob. */
       replace?: { global: boolean; pat: string; repl: string };
-      /** `${name:offset}` / `${name:offset:length}` — scalar substring. */
+      /** `${name:offset:length}` scalar substring, or `${name[@]:offset:length}` subarray slice. */
       slice?: { offset: string; length?: string };
     }
   | { kind: 'CmdSub'; cmd: string }
@@ -166,9 +166,10 @@ function partToString(p: WordPart): string {
         return `\${${p.name}${sep}${p.replace.pat}/${p.replace.repl}}`;
       }
       if (p.slice) {
+        const head = p.index !== undefined ? `${p.name}[${p.index}]` : p.name;
         return p.slice.length !== undefined
-          ? `\${${p.name}:${p.slice.offset}:${p.slice.length}}`
-          : `\${${p.name}:${p.slice.offset}}`;
+          ? `\${${head}:${p.slice.offset}:${p.slice.length}}`
+          : `\${${head}:${p.slice.offset}}`;
       }
       if (p.length) {
         return p.index !== undefined

@@ -279,6 +279,11 @@ export function varExpr(
   if (extra && extra.slice) {
     const off = sliceArgExpr(extra.slice.offset);
     const len = extra.slice.length !== undefined ? sliceArgExpr(extra.slice.length) : '$null';
+    // Scalar context (assignment, mixed word): join like ${name[@]} via fx-ifs1.
+    // Argv splats go through splatSpec → fx-arrslice instead of this string.
+    if (index === '@') {
+      return '((@(fx-arrslice ' + psStr(name) + ' ' + off + ' ' + len + ') -join (fx-ifs1)))';
+    }
     return '(fx-slice (fx-scalar0 ' + psStr(name) + ') ' + off + ' ' + len + ')';
   }
   if (param) return paramExpr(name, param.op, param.word);
@@ -620,14 +625,21 @@ function wordPartsForSplat(w: Word): { part: WordPart; quoted: boolean }[] {
 
 /**
  * `${name[@]}` / `"pre${name[@]}post"` — one argv per element.
+ * `${name[@]:offset:length}` splats the same way, loaded via fx-arrslice.
  * Unquoted `${name[*]}` also splats (bash); quoted `"${name[*]}"` stays one join.
  * `$@` / unquoted `$*` splat like `${arr[@]}`; quoted `"$@"` still splats.
  */
-export function splatSpec(w: Word): { name: string; prefix: string; suffix: string } | null {
+export function splatSpec(w: Word): {
+  name: string;
+  prefix: string;
+  suffix: string;
+  slice?: { offset: string; length?: string };
+} | null {
   const parts = wordPartsForSplat(w);
   let name: string | null = null;
   let prefix = '';
   let suffix = '';
+  let slice: { offset: string; length?: string } | undefined;
   let seen = false;
   for (const { part: p, quoted } of parts) {
     const splat =
@@ -641,18 +653,25 @@ export function splatSpec(w: Word): { name: string; prefix: string; suffix: stri
       if (seen) return null;
       seen = true;
       name = p.name;
+      if (p.kind === 'Var' && p.slice) slice = p.slice;
       continue;
     }
     if (p.kind !== 'Text' && p.kind !== 'SingleQuoted') return null;
     if (seen) suffix += p.text;
     else prefix += p.text;
   }
-  return name ? { name, prefix, suffix } : null;
+  if (!name) return null;
+  return slice ? { name, prefix, suffix, slice } : { name, prefix, suffix };
 }
 
-/** Load the splat source: positionals (`@`/`*`) vs named arrays. */
-function splatLoadCall(name: string): string {
+/** Load the splat source: positionals (`@`/`*`) vs named arrays vs an @ slice. */
+function splatLoadCall(name: string, slice?: { offset: string; length?: string }): string {
   if (name === '@' || name === '*') return 'fx-posload';
+  if (slice) {
+    const off = sliceArgExpr(slice.offset);
+    const len = slice.length !== undefined ? sliceArgExpr(slice.length) : '$null';
+    return 'fx-arrslice ' + psStr(name) + ' ' + off + ' ' + len;
+  }
   return 'fx-arrload ' + psStr(name);
 }
 
@@ -665,10 +684,10 @@ export function argListExpr(words: Word[], fn: (w: Word) => string = exprOfWord)
       .map((w) => {
         const s = splatSpec(w);
         if (!s) return '@(' + fn(w) + ')';
-        if (!s.prefix && !s.suffix) return '@(' + splatLoadCall(s.name) + ')';
+        if (!s.prefix && !s.suffix) return '@(' + splatLoadCall(s.name, s.slice) + ')';
         return (
           '@($( $fx_sp = @(' +
-          splatLoadCall(s.name) +
+          splatLoadCall(s.name, s.slice) +
           '); if ($fx_sp.Count -eq 0) { $fx_sp = @(' +
           psStr(s.prefix + s.suffix) +
           ') } else { $fx_sp[0] = ' +
@@ -791,7 +810,7 @@ export function translateSimple(
             translation,
           );
     const emptyCmdLines: string[] = [
-      '$fx_cw = @(' + splatLoadCall(nameSplat.name) + ')',
+      '$fx_cw = @(' + splatLoadCall(nameSplat.name, nameSplat.slice) + ')',
     ];
     if (hasAffix) {
       emptyCmdLines.push(
@@ -1725,6 +1744,7 @@ const WRAP_HELPER_ORDER = [
   'fx-arrput',
   'fx-arrclr',
   'fx-subget',
+  'fx-arrslice',
   'fx-casematch',
   'fx-subst',
   'fx-slice',
@@ -1755,6 +1775,7 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-arrput': ['fx-arrdrop', 'fx-svenc'],
   'fx-arrclr': ['fx-arrdrop'],
   'fx-subget': ['fx-arrload', 'fx-ifs1'],
+  'fx-arrslice': ['fx-arrload'],
   'fx-casematch': [],
   'fx-subst': [],
   'fx-slice': [],
@@ -2160,6 +2181,40 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $fx_rep = $repl.Replace([string][char]36, ([string][char]36 + [string][char]36))',
       '  if ($all) { return $rx.Replace($s, $fx_rep) }',
       '  return $rx.Replace($s, $fx_rep, 1)',
+      '}',
+    ],
+    'fx-arrslice': [
+      'function fx-arrslice($n, $off, $len) {',
+      // Negative offset counts back from the length. Landing before 0, or at/past
+      // the end, is empty — bash does not clamp. A negative length errors only
+      // when the offset is actually in range (otherwise the slice is empty).
+      '  $arr = @(fx-arrload $n)',
+      '  $c = [long]$arr.Count',
+      '  $o = [long]0',
+      '  if (-not [long]::TryParse([string]$off, [ref]$o)) { $o = [long]0 }',
+      '  if ($o -lt 0) { $o = $c + $o }',
+      '  if ($o -lt 0 -or $o -ge $c) { return @() }',
+      '  $take = $c - $o',
+      '  if ($null -ne $len) {',
+      '    $ls = [string]$len',
+      '    $l = [long]0',
+      '    if ($ls -eq \'\' -or -not [long]::TryParse($ls, [ref]$l)) { return @() }',
+      '    if ($l -lt 0) {',
+      '      [Console]::Error.WriteLine(\'bash: \' + [string]$ls + \': substring expression < 0\')',
+      '      $script:fx_exit = 1',
+      '      return @()',
+      '    }',
+      '    if ($l -eq 0) { return @() }',
+      '    if ($l -lt $take) { $take = $l }',
+      '  }',
+      '  $out = @()',
+      '  $i = $o',
+      '  $end = $o + $take',
+      '  while ($i -lt $end) {',
+      '    $out += ,([string]$arr[[int]$i])',
+      '    $i++',
+      '  }',
+      '  return $out',
       '}',
     ],
     'fx-slice': [
