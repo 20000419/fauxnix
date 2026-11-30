@@ -130,9 +130,9 @@ describe('awk control flow translation', () => {
       /user functions are not supported yet; inline the body/,
     );
     expect(() => bodyOf(String.raw`awk '{ print f(1) }'`)).toThrow(/user functions are not supported yet/);
-    expect(() => bodyOf(String.raw`awk '{ sub(/a/, "b") }'`)).toThrow(/awk sub is not supported yet; rewrite it/);
-    expect(() => bodyOf(String.raw`awk '{ print int($1) }'`)).toThrow(/awk int is not supported yet/);
-    expect(() => bodyOf(String.raw`awk '{ print split($0, a) }'`)).toThrow(/awk split is not supported yet/);
+    expect(() => bodyOf(String.raw`awk '{ print sin($1) }'`)).toThrow(/awk sin is not supported yet/);
+    expect(() => bodyOf(String.raw`awk '{ print match($0, /a/) }'`)).toThrow(/awk match is not supported yet/);
+    expect(() => bodyOf(String.raw`awk '{ print system("true") }'`)).toThrow(/awk system is not supported yet/);
     expect(() => bodyOf(String.raw`awk 'NR==1, NR==2 { print }'`)).toThrow(
       /range patterns are not supported yet; use a flag/,
     );

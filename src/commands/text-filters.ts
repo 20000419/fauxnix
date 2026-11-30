@@ -1281,6 +1281,7 @@ type AExpr =
   | { k: 'bin'; op: string; l: AExpr; r: AExpr }
   | { k: 'un'; op: string; e: AExpr }
   | { k: 'call'; fn: string; args: AExpr[] }
+  | { k: 'aget'; name: string; idx: AExpr }
   | { k: 'tern'; c: AExpr; t: AExpr; f: AExpr }
   | { k: 'preinc'; name: string; delta: number }
   | { k: 'postinc'; name: string; delta: number };
@@ -1307,20 +1308,24 @@ interface AwkProgram {
   items: AwkItem[];
   end: AStmt[];
   vars: Set<string>;
+  arrays: Set<string>;
   regexes: string[];
 }
 
 const AWK_UNSUPPORTED_FNS = [
-  'sin', 'cos', 'atan2', 'sqrt', 'int', 'exp', 'log', 'rand', 'srand',
-  'sprintf', 'system', 'index', 'split', 'sub', 'gsub', 'match',
+  'sin', 'cos', 'atan2', 'sqrt', 'exp', 'log', 'rand', 'srand',
+  'system', 'match',
   'and', 'or', 'xor', 'compl', 'lshift', 'rshift', 'fflush', 'getline',
 ];
+
+/** Builtins that are calls only — a bare name is a syntax error in gawk, not a variable. */
+const AWK_CALL_FNS = new Set(['sub', 'gsub', 'split', 'sprintf', 'index', 'int']);
 
 function awkUnsupportedFn(name: string): string {
   return (
     'fauxnix: awk ' +
     name +
-    ' is not supported yet; rewrite it with print, printf, substr, tolower, toupper, or length instead'
+    ' is not supported yet; rewrite it with print, printf, substr, tolower, toupper, length, sub, gsub, split, sprintf, index, or int instead'
   );
 }
 
@@ -1340,17 +1345,118 @@ function awkStmtCanExit(st: AStmt): boolean {
   return awkSomeStmt([st], (s) => s.k === 'exit');
 }
 
+function awkWalkExpr(e: AExpr, fn: (e: AExpr) => void): void {
+  fn(e);
+  switch (e.k) {
+    case 'bin':
+      awkWalkExpr(e.l, fn);
+      awkWalkExpr(e.r, fn);
+      break;
+    case 'un':
+      awkWalkExpr(e.e, fn);
+      break;
+    case 'call':
+      for (const a of e.args) awkWalkExpr(a, fn);
+      break;
+    case 'tern':
+      awkWalkExpr(e.c, fn);
+      awkWalkExpr(e.t, fn);
+      awkWalkExpr(e.f, fn);
+      break;
+    case 'aget':
+      awkWalkExpr(e.idx, fn);
+      break;
+    default:
+      break;
+  }
+}
+
+function awkWalkStmt(st: AStmt, fn: (e: AExpr) => void): void {
+  switch (st.k) {
+    case 'print':
+      for (const a of st.args) awkWalkExpr(a, fn);
+      break;
+    case 'printf':
+      for (const a of st.args) awkWalkExpr(a, fn);
+      break;
+    case 'assign':
+      awkWalkExpr(st.e, fn);
+      break;
+    case 'fieldassign':
+      awkWalkExpr(st.e, fn);
+      break;
+    case 'exit':
+      if (st.code) awkWalkExpr(st.code, fn);
+      break;
+    case 'if':
+      awkWalkExpr(st.cond, fn);
+      for (const s of st.then) awkWalkStmt(s, fn);
+      if (st.else) for (const s of st.else) awkWalkStmt(s, fn);
+      break;
+    case 'while':
+      awkWalkExpr(st.cond, fn);
+      for (const s of st.body) awkWalkStmt(s, fn);
+      break;
+    case 'cfor':
+      if (st.init) awkWalkStmt(st.init, fn);
+      if (st.cond) awkWalkExpr(st.cond, fn);
+      if (st.step) awkWalkStmt(st.step, fn);
+      for (const s of st.body) awkWalkStmt(s, fn);
+      break;
+    case 'block':
+      for (const s of st.body) awkWalkStmt(s, fn);
+      break;
+    case 'side':
+      awkWalkExpr(st.e, fn);
+      break;
+    default:
+      break;
+  }
+}
+
+function awkWalkProgram(prog: AwkProgram, fn: (e: AExpr) => void): void {
+  const stmts = [
+    ...prog.begin,
+    ...prog.items.flatMap((item) => item.act ?? []),
+    ...prog.end,
+  ];
+  for (const st of stmts) awkWalkStmt(st, fn);
+  for (const item of prog.items) {
+    if (item.pat) awkWalkExpr(item.pat, fn);
+  }
+}
+
 class AwkParser {
   private s: string;
   private i: number;
   private vars: Set<string>;
+  private arrays: Set<string>;
   private regexes: Set<string>;
 
   constructor(s: string) {
     this.s = s;
     this.i = 0;
     this.vars = new Set();
+    this.arrays = new Set();
     this.regexes = new Set();
+  }
+
+  private noteScalar(name: string): void {
+    if (this.arrays.has(name)) {
+      throw new FauxnixParseError(
+        "fauxnix: awk '" + name + "' is used as both a scalar and an array",
+      );
+    }
+    this.vars.add(name);
+  }
+
+  private noteArray(name: string): void {
+    if (this.vars.has(name)) {
+      throw new FauxnixParseError(
+        "fauxnix: awk '" + name + "' is used as both a scalar and an array",
+      );
+    }
+    this.arrays.add(name);
   }
 
   private ws(): void {
@@ -1403,7 +1509,7 @@ class AwkParser {
       }
       this.wsSemi();
     }
-    return { begin, items, end, vars: this.vars, regexes: [...this.regexes] };
+    return { begin, items, end, vars: this.vars, arrays: this.arrays, regexes: [...this.regexes] };
   }
 
   private parseAction(): AStmt[] {
@@ -1453,7 +1559,7 @@ class AwkParser {
       );
     }
     this.i += name.length;
-    this.vars.add(name);
+    this.noteScalar(name);
     return name;
   }
 
@@ -1523,7 +1629,7 @@ class AwkParser {
     }
     this.i += opMatch[1].length;
     const e = this.parseExpr();
-    this.vars.add(name);
+    this.noteScalar(name);
     return { k: 'assign', name, op: opMatch[1], e };
   }
 
@@ -1662,7 +1768,7 @@ class AwkParser {
       do: 'fauxnix: awk do-while is not supported yet; use while instead',
       next: 'fauxnix: awk next is not supported yet; guard the rest of the action with if instead',
       getline: 'fauxnix: awk getline is not supported yet; read fields from the current record instead',
-      delete: 'fauxnix: awk delete is not supported yet; arrays are not supported, so use a scalar variable instead',
+      delete: 'fauxnix: awk delete is not supported yet; split() can fill an array but elements cannot be deleted',
       break: 'fauxnix: awk break is not supported yet; invert the loop condition or exit instead',
       continue: 'fauxnix: awk continue is not supported yet; wrap the rest of the body in if instead',
       function: 'fauxnix: awk user functions are not supported yet; inline the body instead',
@@ -1679,8 +1785,14 @@ class AwkParser {
       const rest = this.s.slice(this.i);
       if (rest.startsWith('[')) {
         throw new FauxnixParseError(
-          'fauxnix: awk arrays are not supported yet; use scalar variables instead',
+          'fauxnix: awk array assignment is not supported yet; split() can fill an array and a[i] can be read',
         );
+      }
+      if (AWK_CALL_FNS.has(name)) {
+        if (this.s[this.i] === '(') {
+          return { k: 'side', e: this.parseBuiltin(name) };
+        }
+        throw new FauxnixParseError('fauxnix: awk ' + name + ' is a function and requires (...)');
       }
       if (AWK_UNSUPPORTED_FNS.includes(name)) {
         throw new FauxnixParseError(awkUnsupportedFn(name));
@@ -1688,7 +1800,7 @@ class AwkParser {
       if (this.s.startsWith('++', this.i) || this.s.startsWith('--', this.i)) {
         const delta = this.s[this.i] === '+' ? 1 : -1;
         this.i += 2;
-        this.vars.add(name);
+        this.noteScalar(name);
         return { k: 'side', e: { k: 'postinc', name, delta } };
       }
       if (rest.startsWith('(')) {
@@ -1705,10 +1817,120 @@ class AwkParser {
       const op = opMatch[1];
       this.i += op.length;
       const e = this.parseExpr();
-      this.vars.add(name);
+      this.noteScalar(name);
       return { k: 'assign', name, op, e };
     }
     throw new FauxnixParseError("fauxnix: awk unexpected character '" + c + "' in program");
+  }
+
+  private parseArgList(name: string): AExpr[] {
+    this.i++;
+    const args: AExpr[] = [];
+    this.ws();
+    if (this.s[this.i] !== ')') {
+      for (;;) {
+        args.push(this.parseExpr());
+        this.ws();
+        if (this.s[this.i] !== ',') break;
+        this.i++;
+      }
+    }
+    if (this.s[this.i] !== ')') {
+      throw new FauxnixParseError('fauxnix: awk missing ) after ' + name + '(...)');
+    }
+    this.i++;
+    return args;
+  }
+
+  private subTargetOk(t: AExpr): boolean {
+    if (t.k === 'var' || t.k === 'field' || t.k === 'fieldnf' || t.k === 'aget') return true;
+    if (t.k === 'str' || t.k === 'num') return true;
+    return false;
+  }
+
+  private parseBuiltin(name: string): AExpr {
+    if (name === 'split') return this.parseSplit();
+    const args = this.parseArgList(name);
+    if (name === 'sub' || name === 'gsub') {
+      if (args.length < 2 || args.length > 3) {
+        throw new FauxnixParseError(
+          'fauxnix: awk ' + name + ' requires a regex, a replacement, and an optional target',
+        );
+      }
+      const pat = args[0];
+      if (pat.k === 'matchre' && (pat.lhs !== null || pat.neg)) {
+        throw new FauxnixParseError('fauxnix: awk ' + name + ' pattern must be a regex or a string');
+      }
+      if (args.length === 3 && !this.subTargetOk(args[2])) {
+        throw new FauxnixParseError(
+          'fauxnix: awk ' +
+            name +
+            ' target must be a variable, a field, an array element, or a literal',
+        );
+      }
+    } else if (name === 'index') {
+      if (args.length !== 2) {
+        throw new FauxnixParseError('fauxnix: awk index requires a string and a substring');
+      }
+    } else if (name === 'int') {
+      if (args.length !== 1) {
+        throw new FauxnixParseError('fauxnix: awk int requires one number');
+      }
+    } else if (name === 'sprintf') {
+      if (args.length < 1 || args[0].k !== 'str') {
+        throw new FauxnixParseError('fauxnix: awk sprintf format must be a string literal');
+      }
+    }
+    return { k: 'call', fn: name, args };
+  }
+
+  /** split(string, array [, sep]). The array argument is a name, not a scalar. */
+  private parseSplit(): AExpr {
+    this.i++;
+    this.ws();
+    if (this.s[this.i] === ')') {
+      throw new FauxnixParseError('fauxnix: awk split requires a string and an array name');
+    }
+    const src = this.parseExpr();
+    this.ws();
+    if (this.s[this.i] !== ',') {
+      throw new FauxnixParseError('fauxnix: awk split requires a string and an array name');
+    }
+    this.i++;
+    const before = new Set(this.vars);
+    const arr = this.parseExpr();
+    if (arr.k !== 'var') {
+      throw new FauxnixParseError(
+        'fauxnix: awk split array argument must be a name' +
+          (arr.k === 'aget' ? ', not an element' : ''),
+      );
+    }
+    if (before.has(arr.name)) {
+      throw new FauxnixParseError(
+        "fauxnix: awk '" + arr.name + "' is used as both a scalar and an array",
+      );
+    }
+    this.vars.delete(arr.name);
+    this.noteArray(arr.name);
+    const args: AExpr[] = [src, arr];
+    this.ws();
+    if (this.s[this.i] === ',') {
+      this.i++;
+      const sep = this.parseExpr();
+      if (sep.k === 'matchre' && (sep.lhs !== null || sep.neg)) {
+        throw new FauxnixParseError('fauxnix: awk split separator must be a regex or a string');
+      }
+      args.push(sep);
+      this.ws();
+      if (this.s[this.i] === ',') {
+        throw new FauxnixParseError('fauxnix: awk split seps argument is not supported yet');
+      }
+    }
+    if (this.s[this.i] !== ')') {
+      throw new FauxnixParseError('fauxnix: awk missing ) after split(...)');
+    }
+    this.i++;
+    return { k: 'call', fn: 'split', args };
   }
 
   parseExpr(): AExpr {
@@ -1784,7 +2006,7 @@ class AwkParser {
       this.ws();
       if (this.atWord('in')) {
         throw new FauxnixParseError(
-          'fauxnix: awk arrays are not supported yet; use scalar variables instead',
+          'fauxnix: awk `in` is not supported yet; read a[i] after split() instead',
         );
       }
       const c = this.s[this.i];
@@ -2002,6 +2224,13 @@ class AwkParser {
         }
         return { k: 'call', fn: name, args };
       }
+      if (AWK_CALL_FNS.has(name)) {
+        const save = this.i;
+        this.ws();
+        if (this.s[this.i] === '(') return this.parseBuiltin(name);
+        this.i = save;
+        throw new FauxnixParseError('fauxnix: awk ' + name + ' is a function and requires (...)');
+      }
       if (AWK_UNSUPPORTED_FNS.includes(name)) {
         throw new FauxnixParseError(awkUnsupportedFn(name));
       }
@@ -2011,7 +2240,22 @@ class AwkParser {
           'fauxnix: awk user functions are not supported yet; inline the body instead',
         );
       }
-      this.vars.add(name);
+      this.ws();
+      if (this.s[this.i] === '[') {
+        this.i++;
+        const idx = this.parseExpr();
+        this.ws();
+        if (this.s[this.i] === ',') {
+          throw new FauxnixParseError('fauxnix: awk multidimensional arrays are not supported yet');
+        }
+        this.expect(']', 'after the array index');
+        this.noteArray(name);
+        return { k: 'aget', name, idx };
+      }
+      // A bare array name is only legal as split()'s destination. Scalar use
+      // is rejected when the expression is generated.
+      if (this.arrays.has(name)) return { k: 'var', name };
+      this.noteScalar(name);
       return { k: 'var', name };
     }
     throw new FauxnixParseError("fauxnix: awk unexpected character '" + c + "' in expression");
@@ -2155,11 +2399,198 @@ function awkUsesIntPrintf(prog: AwkProgram): boolean {
     ...prog.items.flatMap((item) => item.act ?? []),
     ...prog.end,
   ];
-  return awkSomeStmt(
-    stmts,
-    (st) => st.k === 'printf' && awkFmtToPs(st.fmt).kinds.some((k) => AWK_INT_CONVS.has(k.conv)),
-  );
+  if (
+    awkSomeStmt(
+      stmts,
+      (st) => st.k === 'printf' && awkFmtToPs(st.fmt).kinds.some((k) => AWK_INT_CONVS.has(k.conv)),
+    )
+  ) {
+    return true;
+  }
+  let found = false;
+  awkWalkProgram(prog, (e) => {
+    if (e.k === 'call' && e.fn === 'sprintf' && e.args[0]?.k === 'str') {
+      if (awkFmtToPs(e.args[0].v).kinds.some((k) => AWK_INT_CONVS.has(k.conv))) found = true;
+    }
+  });
+  return found;
 }
+
+/** gawk sub/gsub replacement (`&`, `\&`, `\\&`, `\\\\`) plus the match loop. */
+const PS_AWK_SUB_FNS = [
+  'function fx-awk-repl($r, $mv) {',
+  '  $bs = [char]92',
+  '  $amp = [char]38',
+  '  $sb = New-Object System.Text.StringBuilder',
+  '  $i = 0',
+  '  $len = ([string]$r).Length',
+  '  $matched = [string]$mv',
+  '  $r = [string]$r',
+  '  while ($i -lt $len) {',
+  '    $c = $r[$i]',
+  '    if ($c -eq $bs -and ($i + 3) -lt $len -and $r[$i + 1] -eq $bs -and $r[$i + 2] -eq $bs -and ($r[$i + 3] -eq $bs -or $r[$i + 3] -eq $amp)) {',
+  '      [void]$sb.Append($bs)',
+  '      [void]$sb.Append($r[$i + 3])',
+  '      $i += 4',
+  '      continue',
+  '    }',
+  '    if ($c -eq $bs -and ($i + 2) -lt $len -and $r[$i + 1] -eq $bs -and $r[$i + 2] -eq $amp) {',
+  '      [void]$sb.Append($bs)',
+  '      [void]$sb.Append($matched)',
+  '      $i += 3',
+  '      continue',
+  '    }',
+  '    if ($c -eq $bs -and ($i + 1) -lt $len -and $r[$i + 1] -eq $amp) {',
+  '      [void]$sb.Append($amp)',
+  '      $i += 2',
+  '      continue',
+  '    }',
+  '    if ($c -eq $amp) {',
+  '      [void]$sb.Append($matched)',
+  '      $i += 1',
+  '      continue',
+  '    }',
+  '    [void]$sb.Append($c)',
+  '    $i += 1',
+  '  }',
+  '  return $sb.ToString()',
+  '}',
+  'function fx-awk-apply($pat, $repl, $src, $all) {',
+  '  $str = [string](fx-str $src)',
+  '  $r = [string]$repl',
+  '  $rx = $pat',
+  '  if ($rx -isnot [regex]) { $rx = New-Object System.Text.RegularExpressions.Regex ([string]$pat) }',
+  '  $sb = New-Object System.Text.StringBuilder',
+  '  $eos = $false',
+  '  $nonzero = $false',
+  '  $count = 0',
+  '  while ($true) {',
+  '    $m = $rx.Match($str)',
+  '    if (-not $m.Success) { break }',
+  '    $wasEmpty = ($str.Length -eq 0)',
+  '    if ($m.Length -gt 0) {',
+  '      $nonzero = $true',
+  '      if ($m.Index -gt 0) { [void]$sb.Append($str.Substring(0, $m.Index)) }',
+  '      [void]$sb.Append((fx-awk-repl $r $m.Value))',
+  '      $str = $str.Substring($m.Index + $m.Length)',
+  '      $count += 1',
+  '      if (-not $all) { break }',
+  '    } elseif ($nonzero) {',
+  '      if ($str.Length -gt 0) {',
+  '        [void]$sb.Append($str.Substring(0, 1))',
+  '        $str = $str.Substring(1)',
+  '      }',
+  '      $nonzero = $false',
+  '    } else {',
+  '      if ($m.Index -eq 0) {',
+  '        [void]$sb.Append((fx-awk-repl $r $m.Value))',
+  '        $count += 1',
+  '        if (-not $all) { break }',
+  '        if ($str.Length -gt 0) {',
+  '          [void]$sb.Append($str.Substring(0, 1))',
+  '          $str = $str.Substring(1)',
+  '        }',
+  '      } else {',
+  '        [void]$sb.Append($str)',
+  '        [void]$sb.Append((fx-awk-repl $r $m.Value))',
+  '        $count += 1',
+  '        $str = \'\'',
+  "        break",
+  '      }',
+  '    }',
+  '    if ($str.Length -eq 0) {',
+  '      if ($wasEmpty) { break }',
+  '      if ($eos) { break }',
+  '      $eos = $true',
+  '    }',
+  '  }',
+  '  if ($str.Length -gt 0) { [void]$sb.Append($str) }',
+  '  return [pscustomobject]@{ n = [double]$count; s = $sb.ToString() }',
+  '}',
+  'function fx-awk-sub($pat, $repl, $src) { return (fx-awk-apply $pat $repl $src $false) }',
+  'function fx-awk-gsub($pat, $repl, $src) { return (fx-awk-apply $pat $repl $src $true) }',
+].join('\n');
+
+const PS_AWK_SPLIT_FNS = [
+  'function fx-awk-split($src, $mode, $sep) {',
+  '  $s = [string](fx-str $src)',
+  "  $d = New-Object 'System.Collections.Generic.Dictionary[string,string]'",
+  '  $parts = New-Object System.Collections.Generic.List[string]',
+  '  if ($s.Length -eq 0) { return [pscustomobject]@{ n = [double]0; a = $d } }',
+  "  if ($mode -eq 'ws') {",
+  '    $trim = $s.Trim([char]32, [char]9, [char]10)',
+  '    if ($trim.Length -gt 0) {',
+  "      foreach ($p in @([regex]::Split($trim, '[ \\t\\n]+'))) { [void]$parts.Add([string]$p) }",
+  '    }',
+  "  } elseif ($mode -eq 'chars') {",
+  '    foreach ($ch in $s.ToCharArray()) { [void]$parts.Add([string]$ch) }',
+  "  } elseif ($mode -eq 'char') {",
+  '    foreach ($p in @($s.Split([char]([int]$sep)))) { [void]$parts.Add([string]$p) }',
+  "  } elseif ($mode -eq 'fsre') {",
+  '    foreach ($p in @($s -split [string]$sep)) { [void]$parts.Add([string]$p) }',
+  '  } else {',
+  '    $rx = $sep',
+  '    if ($rx -isnot [regex]) { $rx = New-Object System.Text.RegularExpressions.Regex ([string]$sep) }',
+  '    $i = 0',
+  '    while ($true) {',
+  '      if ($i -gt $s.Length) { break }',
+  '      $m = $rx.Match($s, $i)',
+  '      if (-not $m.Success -or $m.Length -eq 0 -or $m.Index -lt $i) {',
+  '        [void]$parts.Add($s.Substring($i))',
+  '        break',
+  '      }',
+  '      [void]$parts.Add($s.Substring($i, $m.Index - $i))',
+  '      $i = $m.Index + $m.Length',
+  '    }',
+  '  }',
+  '  $k = 0',
+  '  foreach ($p in $parts) {',
+  '    $k += 1',
+  "    $d[[string]$k] = [string]$p",
+  '  }',
+  '  return [pscustomobject]@{ n = [double]$k; a = $d }',
+  '}',
+  'function fx-awk-split-expr($src, $sep) {',
+  '  $p = [string](fx-str $sep)',
+  "  if ($p.Length -eq 0) { return (fx-awk-split $src 'chars' 0) }",
+  "  if ($p -eq ' ') { return (fx-awk-split $src 'ws' 0) }",
+  "  if ($p.Length -eq 1) { return (fx-awk-split $src 'char' ([int][char]$p[0])) }",
+  "  return (fx-awk-split $src 're' $p)",
+  '}',
+].join('\n');
+
+const PS_AWK_INDEX_FN = [
+  'function fx-awk-index($s, $t) {',
+  '  $a = [string](fx-str $s)',
+  '  $b = [string](fx-str $t)',
+  '  if ($b.Length -eq 0) { return [double]1 }',
+  '  $i = $a.IndexOf($b)',
+  '  if ($i -lt 0) { return [double]0 }',
+  '  return [double]($i + 1)',
+  '}',
+].join('\n');
+
+const PS_AWK_INT_FN = [
+  'function fx-awk-int($v) {',
+  '  $n = [double]0',
+  '  if ($v -is [double] -or $v -is [int] -or $v -is [long] -or $v -is [decimal]) {',
+  '    $n = [double]$v',
+  '  } else {',
+  '    $s = [string]$v',
+  "    if ($s -match '^\\s*([+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?)') { $n = [double]$Matches[1] }",
+  '  }',
+  '  return [double][math]::Truncate($n)',
+  '}',
+].join('\n');
+
+const PS_AWK_AGET_FN = [
+  'function fx-awk-aget($a, $i) {',
+  "  if ($null -eq $a) { return '' }",
+  '  $k = fx-str $i',
+  '  if ($a.ContainsKey($k)) { return [string]$a[$k] }',
+  "  return ''",
+  '}',
+].join('\n');
 
 const awk: Handler = (args, ctx) => {
   const { values, operandWords } = parseWords(args, ['F', 'v']);
@@ -2250,6 +2681,130 @@ const awk: Handler = (args, ctx) => {
     );
   });
 
+  const awkGen: { fn: (e: AExpr) => GExpr } = {
+    fn: () => {
+      throw new FauxnixParseError('fauxnix: awk generator used before it was ready');
+    },
+  };
+
+  function resplitInline(): string {
+    if (fsMode === 'ws') {
+      return "if ($fx_line -eq '') { $fx_flds = @(); $fx_nf = 0 } else { $fx_t = $fx_line.Trim(' ', [char]9); if ($fx_t -eq '') { $fx_flds = @(); $fx_nf = 0 } else { $fx_flds = @($fx_t -split '[ \\t]+'); $fx_nf = $fx_flds.Count } }";
+    }
+    if (fsMode === 'char') {
+      return "if ($fx_line -eq '') { $fx_flds = @(); $fx_nf = 0 } else { $fx_flds = @($fx_line.Split([char]" + fsChar + ')); $fx_nf = $fx_flds.Count }';
+    }
+    return "if ($fx_line -eq '') { $fx_flds = @(); $fx_nf = 0 } else { $fx_flds = @($fx_line -split " + psStr(fsRe) + '); $fx_nf = $fx_flds.Count }';
+  }
+
+  function patternPs(pat: AExpr): string {
+    if (pat.k === 'matchre' && pat.lhs === null && !pat.neg) return regexVar.get(pat.re)!;
+    if (pat.k === 'str') return psStr(ereToDotNet(pat.v));
+    return '(fx-str ' + awkGen.fn(pat).ps + ')';
+  }
+
+  function fmtPieces(fmt: string, args: AExpr[]): { ps: string; argList: string } {
+    const f = awkFmtToPs(fmt);
+    const argExprs = f.kinds.map((kind, idx) => {
+      const arg = args[idx];
+      const raw = awkGen.fn(arg ?? { k: 'num', v: 0 }).ps;
+      if (AWK_INT_CONVS.has(kind.conv)) {
+        const w = kind.width === undefined ? '$null' : kind.width;
+        const p = kind.prec === undefined ? '$null' : kind.prec;
+        return '(fx-awk-ifmt ' + raw + ' ' + psStr(kind.conv) + ' ' + psStr(kind.flags) + ' ' + w + ' ' + p + ')';
+      }
+      if (kind.conv === 'f') return '(fx-num ' + raw + ')';
+      if (kind.conv === 'c') {
+        if (arg !== undefined && arg.k === 'num') return '[string][char]' + Math.trunc(arg.v);
+        return '(fx-firstchar ' + raw + ')';
+      }
+      return '(fx-str ' + raw + ')';
+    });
+    return { ps: f.ps, argList: argExprs.length ? ' ' + argExprs.join(', ') : ' @()' };
+  }
+
+  function subExpr(fn: string, args: AExpr[]): string {
+    const callName = fn === 'gsub' ? 'fx-awk-gsub' : 'fx-awk-sub';
+    const pat = patternPs(args[0]);
+    const repl = '(fx-str ' + awkGen.fn(args[1]).ps + ')';
+    const invoke = (src: string) => callName + ' ' + pat + ' ' + repl + ' ' + src;
+    const target = args[2];
+    if (target === undefined || (target.k === 'field' && target.idx === 0)) {
+      return '$( $fx_awk_r = ' + invoke('$fx_line') + '; $fx_line = [string]$fx_awk_r.s; ' + resplitInline() + '; $fx_awk_r.n )';
+    }
+    if (target.k === 'str' || target.k === 'num') {
+      return '(' + invoke(awkGen.fn(target).ps) + ').n';
+    }
+    if (target.k === 'var') {
+      if (prog.arrays.has(target.name)) {
+        throw new FauxnixParseError(
+          "fauxnix: awk " + fn + " target '" + target.name + "' is an array; use " + target.name + '[i]',
+        );
+      }
+      return '$( $fx_awk_r = ' + invoke('(fx-str $fxv_' + target.name + ')') + '; $fxv_' + target.name + ' = [string]$fx_awk_r.s; $fx_awk_r.n )';
+    }
+    if (target.k === 'field') {
+      const n = target.idx;
+      return (
+        '$( $fx_awk_r = ' + invoke('(fx-fld ' + n + ')') +
+        '; $fx_fieldValue = [string]$fx_awk_r.s; if ($fx_flds.Count -lt ' + n +
+        ") { $fx_flds += @('') * (" + n + ' - $fx_flds.Count) }; $fx_flds[' + (n - 1) +
+        '] = $fx_fieldValue; $fx_nf = $fx_flds.Count; $fx_line = ($fx_flds -join (fx-str $fxv_OFS)); $fx_awk_r.n )'
+      );
+    }
+    if (target.k === 'fieldnf') {
+      return (
+        '$( $fx_awk_src = $(if ($fx_nf -ge 1) { fx-fld $fx_nf } else { $fx_line }); $fx_awk_r = ' +
+        invoke('$fx_awk_src') +
+        '; if ($fx_nf -lt 1) { $fx_line = [string]$fx_awk_r.s; ' + resplitInline() +
+        ' } else { $fx_fieldValue = [string]$fx_awk_r.s; $fx_flds[$fx_nf - 1] = $fx_fieldValue; $fx_line = ($fx_flds -join (fx-str $fxv_OFS)) }; $fx_awk_r.n )'
+      );
+    }
+    if (target.k === 'aget') {
+      const key = '(fx-str ' + awkGen.fn(target.idx).ps + ')';
+      return (
+        '$( if ($null -eq $fxa_' + target.name + ") { $fxa_" + target.name +
+        " = New-Object 'System.Collections.Generic.Dictionary[string,string]' }; $fx_awk_k = " +
+        key + '; $fx_awk_r = ' + invoke('(fx-awk-aget $fxa_' + target.name + ' $fx_awk_k)') +
+        '; $fxa_' + target.name + '[$fx_awk_k] = [string]$fx_awk_r.s; $fx_awk_r.n )'
+      );
+    }
+    throw new FauxnixParseError(
+      'fauxnix: awk ' + fn + ' target must be a variable, a field, an array element, or a literal',
+    );
+  }
+
+  function splitSepCall(src: string, sep: AExpr): string {
+    if (sep.k === 'str') {
+      if (sep.v.length === 0) return "fx-awk-split " + src + " 'chars' 0";
+      if (sep.v === ' ') return "fx-awk-split " + src + " 'ws' 0";
+      if (sep.v.length === 1) return 'fx-awk-split ' + src + " 'char' " + sep.v.charCodeAt(0);
+      return 'fx-awk-split ' + src + " 're' " + psStr(ereToDotNet(sep.v));
+    }
+    if (sep.k === 'matchre' && sep.lhs === null && !sep.neg) {
+      if (sep.re.length === 0) return "fx-awk-split " + src + " 'chars' 0";
+      if (sep.re.length === 1) return 'fx-awk-split ' + src + " 'char' " + sep.re.charCodeAt(0);
+      return 'fx-awk-split ' + src + " 're' " + regexVar.get(sep.re);
+    }
+    return 'fx-awk-split-expr ' + src + ' (fx-str ' + awkGen.fn(sep).ps + ')';
+  }
+
+  function splitExpr(args: AExpr[]): string {
+    const src = '(fx-str ' + awkGen.fn(args[0]).ps + ')';
+    if (args[1].k !== 'var') {
+      throw new FauxnixParseError('fauxnix: awk split array argument must be a name');
+    }
+    const name = args[1].name;
+    const call = args.length < 3
+      ? fsMode === 'ws'
+        ? "fx-awk-split " + src + " 'ws' 0"
+        : fsMode === 'char'
+          ? 'fx-awk-split ' + src + " 'char' " + fsChar
+          : 'fx-awk-split ' + src + " 'fsre' " + psStr(fsRe)
+      : splitSepCall(src, args[2]);
+    return '$( $fx_awk_sp = ' + call + '; $fxa_' + name + ' = $fx_awk_sp.a; $fx_awk_sp.n )';
+  }
+
   const gen = (e: AExpr): GExpr => {
     switch (e.k) {
       case 'num':
@@ -2257,7 +2812,17 @@ const awk: Handler = (args, ctx) => {
       case 'str':
         return { ps: psStrFlat(e.v), bool: false };
       case 'var':
+        if (prog.arrays.has(e.name)) {
+          throw new FauxnixParseError(
+            "fauxnix: awk '" + e.name + "' is an array and cannot be used as a scalar",
+          );
+        }
         return { ps: '$fxv_' + e.name, bool: false };
+      case 'aget':
+        return {
+          ps: '(fx-awk-aget $fxa_' + e.name + ' ' + gen(e.idx).ps + ')',
+          bool: false,
+        };
       case 'nr':
         return { ps: '$fx_nr', bool: false };
       case 'nf':
@@ -2293,6 +2858,25 @@ const awk: Handler = (args, ctx) => {
           const t = '(fx-str ' + gen(e.args[0]).ps + ')';
           const m = e.fn === 'tolower' ? 'ToLower' : 'ToUpper';
           return { ps: '(' + t + ').' + m + '()', bool: false };
+        }
+        if (e.fn === 'int') {
+          return { ps: '(fx-awk-int ' + gen(e.args[0]).ps + ')', bool: false };
+        }
+        if (e.fn === 'index') {
+          return {
+            ps: '(fx-awk-index ' + gen(e.args[0]).ps + ' ' + gen(e.args[1]).ps + ')',
+            bool: false,
+          };
+        }
+        if (e.fn === 'sprintf') {
+          const built = fmtPieces((e.args[0] as { k: 'str'; v: string }).v, e.args.slice(1));
+          return { ps: '(' + built.ps + ' -f' + built.argList + ')', bool: false };
+        }
+        if (e.fn === 'sub' || e.fn === 'gsub') {
+          return { ps: subExpr(e.fn, e.args), bool: false };
+        }
+        if (e.fn === 'split') {
+          return { ps: splitExpr(e.args), bool: false };
         }
         const s = '(fx-str ' + gen(e.args[0]).ps + ')';
         const a = e.args.length > 1 ? '(fx-num ' + gen(e.args[1]).ps + ')' : '([double]1)';
@@ -2356,6 +2940,7 @@ const awk: Handler = (args, ctx) => {
         };
     }
   };
+  awkGen.fn = gen;
 
   const incArith = (name: string, delta: number): string =>
     '(fx-num $fxv_' + name + ') ' + (delta < 0 ? '- ' : '+ ') + '[double]1';
@@ -2377,37 +2962,8 @@ const awk: Handler = (args, ctx) => {
           ? 'fx-awk-write (' + text + ' + [string][char]10)'
           : text);
       } else if (st.k === 'printf') {
-        const f = awkFmtToPs(st.fmt);
-        const argExprs = f.kinds.map((kind, idx) => {
-          const arg = st.args[idx];
-          const raw = gen(arg ?? { k: 'num', v: 0 }).ps;
-          if (AWK_INT_CONVS.has(kind.conv)) {
-            const w = kind.width === undefined ? '$null' : kind.width;
-            const p = kind.prec === undefined ? '$null' : kind.prec;
-            return (
-              '(fx-awk-ifmt ' +
-              raw +
-              ' ' +
-              psStr(kind.conv) +
-              ' ' +
-              psStr(kind.flags) +
-              ' ' +
-              w +
-              ' ' +
-              p +
-              ')'
-            );
-          }
-          if (kind.conv === 'f') return '(fx-num ' + raw + ')';
-          if (kind.conv === 'c') {
-            // awk: numeric arg → char code, string arg → first char
-            if (arg !== undefined && arg.k === 'num') return '[string][char]' + Math.trunc(arg.v);
-            return '(fx-firstchar ' + raw + ')';
-          }
-          return '(fx-str ' + raw + ')';
-        });
-        const argList = argExprs.length ? ' ' + argExprs.join(', ') : ' @()';
-        out.push('fx-awk-write (' + f.ps + ' -f' + argList + ')');
+        const f = fmtPieces(st.fmt, st.args);
+        out.push('fx-awk-write (' + f.ps + ' -f' + f.argList + ')');
       } else if (st.k === 'fieldassign') {
         out.push('$fx_fieldValue = (fx-str ' + gen(st.e).ps + ')');
         out.push('if ($fx_flds.Count -lt ' + st.index + ") { $fx_flds += @('') * (" + st.index + ' - $fx_flds.Count) }');
@@ -2562,9 +3118,31 @@ const awk: Handler = (args, ctx) => {
 
   if (awkUsesIntPrintf(prog)) lines.push(PS_AWK_IFMT_FN);
 
+  let needSub = false;
+  let needGsub = false;
+  let needSplit = false;
+  let needIndex = false;
+  let needInt = false;
+  let needAget = prog.arrays.size > 0;
+  awkWalkProgram(prog, (e) => {
+    if (e.k === 'aget') needAget = true;
+    if (e.k !== 'call') return;
+    if (e.fn === 'sub') needSub = true;
+    else if (e.fn === 'gsub') needGsub = true;
+    else if (e.fn === 'split') needSplit = true;
+    else if (e.fn === 'index') needIndex = true;
+    else if (e.fn === 'int') needInt = true;
+  });
+  if (needSub || needGsub) lines.push(PS_AWK_SUB_FNS);
+  if (needSplit) lines.push(PS_AWK_SPLIT_FNS);
+  if (needIndex) lines.push(PS_AWK_INDEX_FN);
+  if (needInt) lines.push(PS_AWK_INT_FN);
+  if (needAget) lines.push(PS_AWK_AGET_FN);
+
   lines.push(...hoistedRegex);
 
   for (const v of prog.vars) lines.push('$fxv_' + v + ' = $null');
+  for (const a of prog.arrays) lines.push('$fxa_' + a + ' = $null');
   lines.push("$fxv_OFS = ' '", "$fx_line = ''", '$fx_flds = @()', '$fx_nf = 0');
   for (const [n, v] of vvars) {
     lines.push(
