@@ -69,7 +69,7 @@ Git Bash appended to the corpus (see C1), (d) README deviations updated.
 
 | # | Item | Notes | Target |
 |---|---|---|---|
-| C1 | differential corpus promoted into the repo | 52/53 cases live in scratch today; move to `test/differential/` with a Git-Bash-optional runner (`FAUXNIX_DIFF_ORACLE` env), grow toward 200 cases, run as a scheduled CI job. **On main the primary corpus is 270 cases** (the README figure is left at 270 on purpose). [PR #277](https://github.com/20000419/fauxnix/pull/277) grows it to 404 and is not merged | v0.7 |
+| C1 | differential corpus promoted into the repo | 52/53 cases live in scratch today; move to `test/differential/` with a Git-Bash-optional runner (`FAUXNIX_DIFF_ORACLE` env), grow toward 200 cases, run as a scheduled CI job. **On main the differential corpus is 404 cases**, merged in [#277](https://github.com/20000419/fauxnix/pull/277). The README figure is 404 | v0.7 |
 | C2 | locale matrix | all real-PowerShell validation so far is one zh-CN box; CI (en-US) covers only part; add explicit zh-CN/en-US case set for error wording + encoding | v0.7 |
 | C3 | PowerShell 7 (`pwsh`) compatibility tier | document deltas, allow `FAUXNIX_PS=pwsh`; PS 5.1 stays the contract | v0.8 |
 | C4 | ARM64 in the CI matrix | GitHub has windows-11-arm runners; claim currently untested | v0.8 |

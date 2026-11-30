@@ -22,11 +22,36 @@ function git(args: string[]): void {
 }
 
 function runChecker(...args: string[]) {
+  return runCheckerEnv({}, ...args);
+}
+
+function runCheckerEnv(extraEnv: NodeJS.ProcessEnv, ...args: string[]) {
+  const environment: NodeJS.ProcessEnv = { ...process.env, ...extraEnv };
+  // Isolate fixtures from the oracle-lane CI env; only tests that pass the
+  // flag in extraEnv should exercise the numeric count comparison.
+  if (!Object.prototype.hasOwnProperty.call(extraEnv, 'FAUXNIX_RELEASE_CHECK_TEST_COUNT')) {
+    delete environment.FAUXNIX_RELEASE_CHECK_TEST_COUNT;
+  }
   return spawnSync(process.execPath, [join(fixture, 'scripts', 'release-check.mjs'), ...args], {
     cwd: fixture,
     encoding: 'utf8',
+    env: environment,
     shell: false,
   });
+}
+
+function installStubVitest(lines: string[]): void {
+  const dir = join(fixture, 'node_modules', 'vitest');
+  mkdirSync(dir, { recursive: true });
+  const body = lines.map((line) => `console.log(${JSON.stringify(line)});`).join('\n');
+  writeFileSync(join(dir, 'vitest.mjs'), `${body}\nprocess.exit(0);\n`);
+}
+
+function writeCountReadme(count: string): void {
+  writeFileSync(
+    join(fixture, 'README.md'),
+    `fixture\n\nThis checkout is **v1.2.3**.\n**109 translated commands · ${count} automated tests**\n`,
+  );
 }
 
 describe('release-check', () => {
@@ -47,8 +72,9 @@ describe('release-check', () => {
       ),
     );
     writeFileSync(join(fixture, 'CHANGELOG.md'), '# Changelog\n\n## v1.2.3 — 2026-09-02\n');
-    // #260: the checker validates the README version sentence (the test-count
-    // gate skips itself: fixtures carry no node_modules).
+    // #260: the checker validates the README version sentence. The numeric
+    // test-count comparison stays off unless a test installs a vitest stub
+    // and sets FAUXNIX_RELEASE_CHECK_TEST_COUNT=1.
     writeFileSync(join(fixture, 'README.md'), 'fixture\n\nThis checkout is **v1.2.3**.\n');
     git(['init', '--quiet']);
     git(['config', 'user.name', 'Release Check']);
@@ -139,5 +165,43 @@ describe('release-check', () => {
     const result = runChecker('--require-tag');
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('found v1.2.2, v1.2.3');
+  });
+
+  it('requires the 109-command test-count sentence once vitest is present', () => {
+    installStubVitest(['test/a.test.ts > one']);
+    const result = runChecker();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('README.md must advertise "109 translated commands · N automated tests"');
+  });
+
+  it('skips the numeric test-count comparison when the oracle env is unset', () => {
+    writeCountReadme('99');
+    installStubVitest(['test/a.test.ts > one', 'test/a.test.ts > two', 'test/b.test.ts > three']);
+    const result = runChecker();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('release check passed');
+  });
+
+  it('skips the numeric comparison when the oracle env is not the exact flag', () => {
+    writeCountReadme('99');
+    installStubVitest(['test/a.test.ts > one', 'test/a.test.ts > two', 'test/b.test.ts > three']);
+    const result = runCheckerEnv({ FAUXNIX_RELEASE_CHECK_TEST_COUNT: 'true' });
+    expect(result.status).toBe(0);
+  });
+
+  it('accepts a README count that matches the stub vitest list on the oracle lane', () => {
+    writeCountReadme('3');
+    installStubVitest(['test/a.test.ts > one', 'test/a.test.ts > two', 'test/b.test.ts > three']);
+    const result = runCheckerEnv({ FAUXNIX_RELEASE_CHECK_TEST_COUNT: '1' });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('release check passed');
+  });
+
+  it('rejects a README count that does not match the stub vitest list on the oracle lane', () => {
+    writeCountReadme('1,990');
+    installStubVitest(['test/a.test.ts > one', 'test/a.test.ts > two', 'test/b.test.ts > three']);
+    const result = runCheckerEnv({ FAUXNIX_RELEASE_CHECK_TEST_COUNT: '1' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('README.md advertises 1990 automated tests, vitest collects 3');
   });
 });
