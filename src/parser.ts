@@ -714,6 +714,23 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
         };
       }
 
+      const cas = rest.match(/^(\^\^|\^|,,|,)(.*)$/);
+      if (cas) {
+        if (cas[2] !== '') {
+          throw new FauxnixParseError(
+            'fauxnix: ${name^pat} pattern forms are not supported; use ${name^^} / ${name,,} for the whole word or ${name^} / ${name,} for the first character',
+          );
+        }
+        return {
+          part: {
+            kind: 'Var',
+            name: nm,
+            casemap: { all: cas[1].length === 2, upper: cas[1][0] === '^' },
+          },
+          next: nextPos,
+        };
+      }
+
       if (rest === '') {
         return { part: { kind: 'Var', name: nm }, next: nextPos };
       }
