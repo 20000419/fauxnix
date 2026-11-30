@@ -211,7 +211,10 @@ fauxnix makes the Windows box answer like the box the agent was trained on
 - **files**: `ls cp mv rm mkdir rmdir touch mktemp ln readlink realpath basename dirname stat file du df find chmod chown diff`
 - **text filters**: `grep egrep sed awk sort uniq cut tr` — sed/awk scripts are parsed while
   preparing an executable plan (unsupported constructs throw named errors, never silently
-  misbehave)
+  misbehave). `grep -P` / `--perl-regexp` is **not** on main;
+  [PR #285](https://github.com/20000419/fauxnix/pull/285) translates a conservative PCRE
+  subset to .NET and fails loud on `\K`, `(*…)` verbs, conditionals, callouts, recursion,
+  a non-literal pattern, a second pattern, and `-P` combined with `-E` or `-F`
 - **text I/O**: `echo printf cat head tail wc tee nl tac md5sum sha1sum sha256sum base64 seq yes xargs`
 - **shell/system**: `cd pwd export unset env printenv ps kill pkill pgrep sleep which type whoami
   id groups date uname hostname uptime free nproc clear true false test [ [[ : pushd popd dirs sudo
@@ -220,8 +223,10 @@ fauxnix makes the Windows box answer like the box the agent was trained on
 - **archives**: `tar gzip gunzip zcat zip unzip`
 
 The curated **agent-daily 60** carry a `CommandSpec`: unknown options fail with a GNU-style
-usage error instead of being ignored. The generated [`docs/command-specs.md`](docs/command-specs.md)
-is the exact list, coverage count, option table, and exclusion rationale; `fauxnix list --json`
+usage error instead of being ignored. The generated tables in [`docs/command-specs.md`](docs/command-specs.md)
+are the exact list, coverage count, option table, and exclusion rationale (`fauxnix list --markdown`
+prints only those tables). A campaign appendix after the unspec'd list cites open PRs; it is
+not part of the generated dump, and those behaviors are not on main. `fauxnix list --json`
 exposes the same per-command metadata. `find` stays unspec'd so predicates like `-name` still
 compile; `sed`/`awk`/`egrep` keep their command-specific parsers; `tar` remains native to
 `tar.exe` so supported bsdtar options reach the executable. Implemented GNU holes include
@@ -233,7 +238,11 @@ quoting, `$VAR` `$1` `$#` `"$@"` `set --` `shift`, `${name:-word}` `${name//pat/
 `${name:off:len}` `${name[n]}` `${#name[@]}`, `A=(x y z)` array assignment, `$(...)` command
 substitution, `VAR=x cmd` prefixes, `~` expansion, and POSIX-style path normalization
 (`/tmp`, `/d/foo` → `D:\foo`). Exit codes follow bash conventions: 0 ok, 1 fail, 2 usage/serious,
-127 command not found, 124 timeout.
+127 command not found, 124 timeout. Heredocs ([#270](https://github.com/20000419/fauxnix/pull/270))
+and background `cmd &` / `$!` / `wait` ([#272](https://github.com/20000419/fauxnix/pull/272))
+are on main. Function definitions, C-style `for ((…))`, `+=`, `${name[@]:offset:length}`,
+pipeline `while read`, and `case` `;&` / `;;&` are still rejected here; the open PRs are
+listed under Known deviations.
 
 Unknown commands (git, node, npm, python, cargo, gh, docker, ...) are **passed through natively**
 with argv-style quoting. Windows `.cmd`/`.bat` shims necessarily pass through `cmd.exe`; fauxnix
@@ -277,19 +286,39 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
 - `tail -f`, `eval`, `alias`, `env -i`/`--ignore-environment`, and
   output/fd redirects on a non-last pipeline stage are rejected with operation-specific,
   actionable error messages instead of misbehaving. Per-stage `<` remains supported.
-  (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;` only),
+  (`if/then/elif/else/fi`, `for x in ...`, `while`/`until`, `case ... esac` (`;;` on main;
+  `;&` / `;;&` are [PR #275](https://github.com/20000419/fauxnix/pull/275), not merged —
+  a lone `&` in an arm stays a syntax error),
   backtick substitution, `command -v`, pipeline `read`, dotenv-style `source`, word-level
   `$((...))` arithmetic expansion, `A=(x y z)` arrays, and `${name//pat/str}` /
-  `${name:off:len}` are supported. Heredocs are supported — `<<TAG`, `<<-TAG` (tab
+  `${name:off:len}` are supported. Heredocs are supported
+  ([#270](https://github.com/20000419/fauxnix/pull/270)) — `<<TAG`, `<<-TAG` (tab
   stripping), and `<<'TAG'` (literal); unquoted bodies expand `$var`/`${...}`/`$(cmd)`
   per line, and shapes fauxnix cannot reproduce exactly (backslash escapes, backticks)
-  fail loud pointing at the quoted form. Background jobs are supported — `cmd &`
+  fail loud pointing at the quoted form. Background jobs are supported
+  ([#272](https://github.com/20000419/fauxnix/pull/272)) — `cmd &`
   runs the pipeline in its own PowerShell process, `$!` reports the PID, `wait` /
   `wait <pid>` collect with bash exit semantics (bare `wait` → 0, unknown pid → 127);
+  two pids are `wait: too many operands` (exit 2);
   deviations: no job control (`jobs`/`fg`/`bg`/`%n`), `&` cannot terminate an `&&`/`||`
   list (fauxnix scopes it to one standalone command and rejects mid-chain use),
   output redirects and stdin feeds with `&` fail loud, and unredirected background
   output is discarded into the child's hidden console.)
+- Not on main (rejected today; open PRs): shell functions
+  ([#287](https://github.com/20000419/fauxnix/pull/287) — `name() { …; }`, `function name`,
+  dynamic `local`, and `return`; still fail-loud: `export -f`, `unset -f`, `type -f`,
+  subshell or other compound bodies, overriding builtins, and a call in a pipeline),
+  C-style `for ((init; cond; step))`
+  ([#280](https://github.com/20000419/fauxnix/pull/280); `break N` / `continue N` stay
+  unsupported), scalar and array `+=` plus `((expr))`
+  ([#278](https://github.com/20000419/fauxnix/pull/278); no `declare -i`, so `A+=2` is
+  string concatenation), `${name[@]:offset:length}`
+  ([#276](https://github.com/20000419/fauxnix/pull/276); `${name[*]:…}`,
+  `${name[i]:offset:length}`, and `${name[@]:-word}` stay rejected), and `while read` /
+  `while read -r` as a non-first pipeline stage
+  ([#282](https://github.com/20000419/fauxnix/pull/282); any other `while` test, pipeline
+  `until`, and custom `IFS` stay rejected). The loop is not a subshell: assigned names
+  stay in the session.
 - `command -v <builtin>` prints `/usr/bin/<name>` where bash prints the bare builtin name;
   exit codes and empty-result semantics match.
 - `chmod` maps only the read-only bit; exec bits are no-ops on Windows. `chown` is a silent no-op
@@ -317,8 +346,14 @@ fauxnix optimizes for the commands agents actually run. Documented deviations:
   than Bash's NUL-removal behavior.
 - A pipeline producing exactly one line, piped into `wc -l`, counts that line (bash would count 0
   if the producer omitted the trailing newline). `printf 'x' | md5sum` stays byte-exact.
-- `sed`/`awk` support the common subset; hold-space, labels, arrays, loops throw named
-  "not supported" errors at translate time.
+- `sed`/`awk` support the common subset on main; hold-space, labels, arrays, and loops throw
+  named "not supported" errors at translate time.
+  [PR #284](https://github.com/20000419/fauxnix/pull/284) adds `if` / `else`, `while`, C-style
+  `for`, and `?:`, and still fails loud on `break`, `continue`, `next`, `do-while`, `for-in`,
+  `getline`, and user functions. [PR #288](https://github.com/20000419/fauxnix/pull/288)
+  (stacked on #284) adds `sub`, `gsub`, `split`, `sprintf`, `index`, and `int`, and covers
+  `length`. `sin` / `cos` / `system` / `match`, `length(array)`, `a[i] =`, `delete`, and
+  `split`'s fourth argument stay fail-loud. Neither PR is merged.
   For `awk` programs using `printf`, terminal and file-redirect output streams per formatted
   fragment. Pipeline and command-substitution output is coalesced into one text value to
   preserve adjacent fragments without adding separators. That intermediate value requires
