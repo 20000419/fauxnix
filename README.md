@@ -15,7 +15,7 @@ back output that looks like GNU/Linux: `ls -l` columns, bash-style error message
 codes, UTF-8/GBK handled automatically.
 
 One-command install for **Claude Code · Codex · OpenCode · Kimi Code · Qwen Code**, plus any MCP
-client. **109 translated commands · 1,990 automated tests · 270-case Git Bash differential
+client. **110 translated commands · 1,990 automated tests · 270-case Git Bash differential
 corpus plus 41 supplementary checks · zero LLM calls at runtime.**
 
 This checkout is **v2.3.0**. See [migration and release notes](docs/releases/v2.0.0.md)
@@ -206,27 +206,27 @@ fauxnix makes the Windows box answer like the box the agent was trained on
 
 ## What's translated
 
-109 commands, output-matched against real GNU coreutils on Windows (Git Bash) during development:
+110 commands, output-matched against real GNU coreutils on Windows (Git Bash) during development:
 
-- **files**: `ls cp mv rm mkdir rmdir touch mktemp ln readlink realpath basename dirname stat file du df find chmod chown diff`
+- **files**: `ls ll cp mv rm mkdir rmdir touch mktemp ln readlink realpath basename dirname stat file du df find chmod chown diff`
 - **text filters**: `grep egrep sed awk sort uniq cut tr` — sed/awk scripts are parsed while
   preparing an executable plan (unsupported constructs throw named errors, never silently
-  misbehave). `grep -P` / `--perl-regexp` is **not** on main;
-  [PR #285](https://github.com/20000419/fauxnix/pull/285) translates a conservative PCRE
-  subset to .NET and fails loud on `\K`, `(*…)` verbs, conditionals, callouts, recursion,
+  misbehave). `grep -P` / `--perl-regexp` is on main
+  ([#285](https://github.com/20000419/fauxnix/pull/285)): a conservative PCRE subset is
+  translated to .NET and fails loud on `\K`, `(*…)` verbs, conditionals, callouts, recursion,
   a non-literal pattern, a second pattern, and `-P` combined with `-E` or `-F`
 - **text I/O**: `echo printf cat head tail wc tee nl tac md5sum sha1sum sha256sum base64 seq yes xargs`
-- **shell/system**: `cd pwd export unset env printenv ps kill pkill pgrep sleep which type whoami
+- **shell/system**: `cd pwd export unset env printenv ps kill pkill pgrep sleep which type command whoami
   id groups date uname hostname uptime free nproc clear true false test [ [[ : pushd popd dirs sudo
-  timeout man history less more source . eval exit alias set shift`
+  timeout man history less more source . eval exit alias set shift read wait`
 - **network**: `curl wget ping netstat ss ip ifconfig nslookup dig host`
 - **archives**: `tar gzip gunzip zcat zip unzip`
 
 The curated **agent-daily 60** carry a `CommandSpec`: unknown options fail with a GNU-style
 usage error instead of being ignored. The generated tables in [`docs/command-specs.md`](docs/command-specs.md)
 are the exact list, coverage count, option table, and exclusion rationale (`fauxnix list --markdown`
-prints only those tables). A campaign appendix after the unspec'd list cites open PRs; it is
-not part of the generated dump, and those behaviors are not on main. `fauxnix list --json`
+prints only those tables). A campaign appendix after the unspec'd list records the merged
+campaign items and their remaining limits; it is not part of the generated dump. `fauxnix list --json`
 exposes the same per-command metadata. `find` stays unspec'd so predicates like `-name` still
 compile; `sed`/`awk`/`egrep` keep their command-specific parsers; `tar` remains native to
 `tar.exe` so supported bsdtar options reach the executable. Implemented GNU holes include
@@ -240,8 +240,11 @@ substitution, `VAR=x cmd` prefixes, `~` expansion, and POSIX-style path normaliz
 (`/tmp`, `/d/foo` → `D:\foo`). Exit codes follow bash conventions: 0 ok, 1 fail, 2 usage/serious,
 127 command not found, 124 timeout. Heredocs ([#270](https://github.com/20000419/fauxnix/pull/270))
 and background `cmd &` / `$!` / `wait` ([#272](https://github.com/20000419/fauxnix/pull/272))
-are on main. Function definitions, C-style `for ((…))`, `+=`, `${name[@]:offset:length}`,
-pipeline `while read`, and `case` `;&` / `;;&` are still rejected here; the open PRs are
+are on main. Function definitions ([#287](https://github.com/20000419/fauxnix/pull/287)),
+C-style `for ((…))` ([#280](https://github.com/20000419/fauxnix/pull/280)), `+=` ([#278](https://github.com/20000419/fauxnix/pull/278)),
+`${name[@]:offset:length}` ([#276](https://github.com/20000419/fauxnix/pull/276)),
+pipeline `while read` ([#282](https://github.com/20000419/fauxnix/pull/282)), and `case` `;&` / `;;&`
+([#275](https://github.com/20000419/fauxnix/pull/275)) are also on main; remaining limits are
 listed under Known deviations.
 
 Unknown commands (git, node, npm, python, cargo, gh, docker, ...) are **passed through natively**
