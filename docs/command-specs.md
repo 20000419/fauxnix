@@ -790,11 +790,11 @@ On main this form is rejected. Scalar `${name:offset:length}` and `${name[i]}` a
 | --- | --- |
 | `${name[@]:offset}` | implemented in #276 (through the end) |
 | `${name[@]:offset:length}` | implemented in #276 (integer or `$name` operands) |
-| `${name[*]:offset:length}` | unsupported |
+| `${name[*]:offset:length}` | implemented (quoted form joins on the first IFS character; unquoted form splats like `@`) |
 | `${name[i]:offset:length}` | unsupported (substring of one element) |
 | `${name[@]:-word}` / `${name[@]:+word}` | unsupported (`:-` needs a space to be a negative offset: `${name[@]: -2}`) |
 
-A negative offset counts from the end and is not clamped past index 0 (the result is empty). A negative length is an error only when the offset is in range: exit 1, zero words, and later `;` segments still run (bash aborts the non-interactive shell). Offset and length are not arithmetic expressions. Unquoted `${name[@]:offset:length}` is not IFS-split, same as `${name[@]}`.
+A negative offset counts from the end and is not clamped past index 0 (the result is empty). A negative length is an error only when the offset is in range: exit 1, zero words, and later `;` segments still run (bash aborts the non-interactive shell). Offset and length are not arithmetic expressions. Unquoted `${name[@]:offset:length}` is not IFS-split, same as `${name[@]}`. The same is true of unquoted `${name[*]:offset:length}`; the quoted `*` form is one word joined on the first IFS character.
 
 ### `+=` ([#278](https://github.com/20000419/fauxnix/pull/278), not on main)
 
