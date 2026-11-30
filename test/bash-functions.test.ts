@@ -118,5 +118,8 @@ describe('bash function translation', () => {
     expect(bodyOf('command -v foo')).not.toContain('is a function');
     expect(bodyOf('command -V foo')).toContain('is a function');
     expect(bodyOf('command -v echo')).toContain('/usr/bin/');
+    expect(bodyOf('type foo')).toContain('fx_fnmap');
+    expect(bodyOf('type foo')).toContain('is a function');
+    expect(bodyOf('type echo')).toContain('/usr/bin/');
   });
 });

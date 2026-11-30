@@ -675,6 +675,9 @@ const type: Handler = (args) => {
     '$fx_ns = ' + textArgs(ws),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_b -contains $fx_n) { $fx_n + ' is /usr/bin/' + $fx_n }",
+    // Same lookup order as command -v: builtins first, then a session
+    // function, then PATH. (#299)
+    "  elseif ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_n)) { $fx_n + ' is a function' }",
     '  else {',
     '    $fx_w = fx-which $fx_n',
     "    if ($fx_w -eq '') { [Console]::Error.WriteLine('bash: type: ' + $fx_n + ': not found'); $script:fx_exit = 1 }",

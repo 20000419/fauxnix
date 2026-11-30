@@ -148,5 +148,8 @@ describe.skipIf(!runnable)('bash functions on Windows', { timeout: 60000 }, () =
     const identify = await run('command -v fn_cmdskip; command -V fn_cmdskip');
     expect(identify.exitCode, identify.stderr).toBe(0);
     expect(identify.stdout).toBe('fn_cmdskip\nfn_cmdskip is a function\n');
+    const typed = await run('type fn_cmdskip');
+    expect(typed.exitCode, typed.stderr).toBe(0);
+    expect(typed.stdout).toBe('fn_cmdskip is a function\n');
   });
 });
