@@ -1072,9 +1072,8 @@ export function parseCommand(input: string): CommandList {
         }
         commands.push(parseFor());
       } else if (kw === 'while') {
-        if (commands.length > 0) {
-          throw new FauxnixParseError('fauxnix: while in a pipeline is not supported');
-        }
+        // Read-driven `while` may consume the upstream stage. Other bodies
+        // fail at translate time with a workaround; `until` stays rejected.
         commands.push(parseWhile());
       } else if (kw === 'until') {
         if (commands.length > 0) {

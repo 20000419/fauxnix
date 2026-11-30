@@ -22,6 +22,12 @@ import { PYTHON3_WINDOWS_HINT, SH_SCRIPT_WINDOWS_HINT } from './errors.js';
 export interface TranslationContext {
   /** `pure` renders a script without consulting command operands on disk. */
   mode: 'execute' | 'pure';
+  /**
+   * Last command of a nested list writes as this pipeline stage.
+   * Pipeline `while read` sets `last` so the body emits line objects
+   * (terminal echo) instead of newline-bearing chunks.
+   */
+  stagePosition?: 'first' | 'middle' | 'last';
 }
 
 export const EXECUTE_TRANSLATION: TranslationContext = Object.freeze({ mode: 'execute' });
@@ -710,10 +716,14 @@ export function translateCmdSub(
   keepNl = false,
   translation: TranslationContext = EXECUTE_TRANSLATION,
 ): string {
+  // A pipeline-stage compound must not force $(...) into terminal writes.
+  const innerTranslation: TranslationContext = translation.stagePosition
+    ? { mode: translation.mode }
+    : translation;
   csubDepth++;
   let inner: string;
   try {
-    inner = translateListInline(parseCommand(cmdText), translation);
+    inner = translateListInline(parseCommand(cmdText), innerTranslation);
   } finally {
     csubDepth--;
   }
@@ -1375,6 +1385,178 @@ function translateWhile(cmd: WhileCommand, translation: TranslationContext): str
   return lines.join('\n');
 }
 
+const WHILE_READ_PIPE_MSG =
+  'fauxnix: while in a pipeline is only supported when its test is a single read (cat f | while read -r x; do echo "$x"; done). Run other while loops as their own list segment instead of piping into them.';
+
+const READ_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * `cmd | while read` — the test must be one literal `read` / `read -r`.
+ * Assignments (`IFS= read`) and other options fail loud; they are not the
+ * line loop this stage knows how to feed.
+ */
+function pipelineReadSpec(cmd: WhileCommand): { names: string[]; raw: boolean } | null {
+  if (cmd.until || cmd.test.segments.length !== 1) return null;
+  const seg = cmd.test.segments[0];
+  if (seg.pipeline.commands.length !== 1) return null;
+  const c = seg.pipeline.commands[0];
+  if (c.kind !== 'SimpleCommand' || c.name === null) return null;
+  if (literalOfWord(c.name) !== 'read') return null;
+  if (c.assignments.length > 0 || c.redirects.length > 0) return null;
+  const names: string[] = [];
+  let raw = false;
+  for (const w of c.args) {
+    const lit = literalOfWord(w);
+    if (lit === null) {
+      throw new FauxnixParseError(
+        'fauxnix: while read in a pipeline needs literal variable names. Use read -r NAME, or run the loop as its own list segment instead of piping into it.',
+      );
+    }
+    if (lit === '-r') {
+      raw = true;
+      continue;
+    }
+    if (lit.startsWith('-')) {
+      throw new FauxnixParseError(
+        'fauxnix: while read: option ' +
+          lit +
+          ' is not supported in a pipeline. Use read or read -r (cat f | while read -r a b; do ...; done).',
+      );
+    }
+    if (!READ_NAME_RE.test(lit)) {
+      throw new FauxnixParseError("fauxnix: while read: `" + lit + "': not a valid identifier");
+    }
+    names.push(lit);
+  }
+  if (names.length === 0) names.push('REPLY');
+  return { names, raw };
+}
+
+/**
+ * Pipeline `while read` over upstream text.
+ * Line objects (no embedded newline — cat, echo) are treated as already
+ * terminated, so a file's last line still runs the body. One raw chunk
+ * (printf) keeps bash EOF rules: a final record with no newline is assigned
+ * and then fails `read`, and the body does not run. Backslash escapes follow
+ * bash unless `-r` was given. Field splitting is default IFS (space/tab).
+ * The body always emits terminal line objects so a later stage sees one
+ * object per line, matching cat.
+ */
+function translateWhileReadPipe(cmd: WhileCommand, translation: TranslationContext): string {
+  const spec = pipelineReadSpec(cmd);
+  if (!spec) throw new FauxnixParseError(WHILE_READ_PIPE_MSG);
+  const bodyTranslation: TranslationContext = { mode: translation.mode, stagePosition: 'last' };
+  const body = withLoopBody(() => translateListInline(cmd.body, bodyTranslation));
+  const lines = [
+    '$fxwr_st = 0',
+    '$fxwr_rr = ' + (spec.raw ? '$true' : '$false'),
+    '$fxwr_names = @(' + spec.names.map((n) => psStr(n)).join(',') + ')',
+    // Escaped IFS whitespace must stay literal through field splitting.
+    '$fxwr_sp = [char]0xE000',
+    '$fxwr_tb = [char]0xE001',
+    '$fxwr_buf = New-Object System.Text.StringBuilder',
+    '$fxwr_items = @($input | ForEach-Object { [string]$_ })',
+    'foreach ($fxwr_it in $fxwr_items) {',
+    '  if ($fxwr_it.IndexOf([string][char]10) -ge 0) { [void]$fxwr_buf.Append($fxwr_it) }',
+    '  else { [void]$fxwr_buf.Append($fxwr_it); [void]$fxwr_buf.Append([string][char]10) }',
+    '}',
+    '$fxwr_raw = $fxwr_buf.ToString()',
+    '$fxwr_pos = 0',
+    'while ($true) {',
+    '  if ($fxwr_pos -ge $fxwr_raw.Length) { break }',
+    '  $fxwr_sb = New-Object System.Text.StringBuilder',
+    '  $fxwr_nl = $false',
+    '  while ($fxwr_pos -lt $fxwr_raw.Length) {',
+    '    $fxwr_ch = $fxwr_raw[$fxwr_pos]',
+    '    $fxwr_pos = $fxwr_pos + 1',
+    '    if ((-not $fxwr_rr) -and ($fxwr_ch -eq [char]92)) {',
+    '      if ($fxwr_pos -ge $fxwr_raw.Length) { [void]$fxwr_sb.Append([char]92); break }',
+    '      $fxwr_nx = $fxwr_raw[$fxwr_pos]',
+    '      $fxwr_pos = $fxwr_pos + 1',
+    '      if ($fxwr_nx -eq [char]10) { continue }',
+    '      if ($fxwr_nx -eq [char]32) { [void]$fxwr_sb.Append($fxwr_sp); continue }',
+    '      if ($fxwr_nx -eq [char]9) { [void]$fxwr_sb.Append($fxwr_tb); continue }',
+    '      [void]$fxwr_sb.Append($fxwr_nx)',
+    '      continue',
+    '    }',
+    '    if ($fxwr_ch -eq [char]10) { $fxwr_nl = $true; break }',
+    '    [void]$fxwr_sb.Append($fxwr_ch)',
+    '  }',
+    '  $fxwr_line = $fxwr_sb.ToString()',
+    '  $fxwr_ls = 0',
+    '  $fxwr_le = $fxwr_line.Length',
+    '  while ($fxwr_ls -lt $fxwr_le) {',
+    '    $fxwr_c = $fxwr_line[$fxwr_ls]',
+    '    if ($fxwr_c -ne [char]32 -and $fxwr_c -ne [char]9) { break }',
+    '    $fxwr_ls = $fxwr_ls + 1',
+    '  }',
+    '  while ($fxwr_le -gt $fxwr_ls) {',
+    '    $fxwr_c = $fxwr_line[$fxwr_le - 1]',
+    '    if ($fxwr_c -ne [char]32 -and $fxwr_c -ne [char]9) { break }',
+    '    $fxwr_le = $fxwr_le - 1',
+    '  }',
+    "  $fxwr_trim = ''",
+    '  if ($fxwr_le -gt $fxwr_ls) { $fxwr_trim = $fxwr_line.Substring($fxwr_ls, ($fxwr_le - $fxwr_ls)) }',
+    '  $fxwr_fields = New-Object System.Collections.Generic.List[string]',
+    '  $fxwr_ti = 0',
+    '  $fxwr_tn = $fxwr_trim.Length',
+    '  $fxwr_need = $fxwr_names.Count - 1',
+    '  while (($fxwr_fields.Count -lt $fxwr_need) -and ($fxwr_ti -lt $fxwr_tn)) {',
+    '    $fxwr_tj = $fxwr_ti',
+    '    while ($fxwr_tj -lt $fxwr_tn) {',
+    '      $fxwr_c = $fxwr_trim[$fxwr_tj]',
+    '      if ($fxwr_c -eq [char]32 -or $fxwr_c -eq [char]9) { break }',
+    '      $fxwr_tj = $fxwr_tj + 1',
+    '    }',
+    '    [void]$fxwr_fields.Add($fxwr_trim.Substring($fxwr_ti, ($fxwr_tj - $fxwr_ti)))',
+    '    $fxwr_ti = $fxwr_tj',
+    '    while ($fxwr_ti -lt $fxwr_tn) {',
+    '      $fxwr_c = $fxwr_trim[$fxwr_ti]',
+    '      if ($fxwr_c -ne [char]32 -and $fxwr_c -ne [char]9) { break }',
+    '      $fxwr_ti = $fxwr_ti + 1',
+    '    }',
+    '  }',
+    "  while ($fxwr_fields.Count -lt $fxwr_need) { [void]$fxwr_fields.Add('') }",
+    "  $fxwr_rest = ''",
+    '  if ($fxwr_ti -lt $fxwr_tn) { $fxwr_rest = $fxwr_trim.Substring($fxwr_ti) }',
+    '  [void]$fxwr_fields.Add($fxwr_rest)',
+    '  $fxwr_vals = @($fxwr_fields)',
+    '  $fxwr_vi = 0',
+    '  while ($fxwr_vi -lt $fxwr_vals.Count) {',
+    "    $fxwr_vals[$fxwr_vi] = ([string]$fxwr_vals[$fxwr_vi]).Replace([string]$fxwr_sp, ' ').Replace([string]$fxwr_tb, [string][char]9)",
+    '    $fxwr_vi = $fxwr_vi + 1',
+    '  }',
+    '  $fxwr_ri = 0',
+    '  foreach ($fxwr_n in $fxwr_names) {',
+    "    $fxwr_v = ''",
+    '    if ($fxwr_ri -lt $fxwr_vals.Count) { $fxwr_v = [string]$fxwr_vals[$fxwr_ri] }',
+    '    $fxwr_ri = $fxwr_ri + 1',
+    "    Set-Item -LiteralPath ('Env:\\' + $fxwr_n) -Value $fxwr_v",
+    "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fxwr_n }) + $fxwr_n) -join ';')",
+    "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fxwr_n }) -join ';')",
+    '    fx-arrdrop $fxwr_n',
+    '    $fxwr_sv = @(); foreach ($fxwr_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fxwr_eq = $fxwr_pair.IndexOf([char]61); if ($fxwr_eq -lt 1) { continue }; if ($fxwr_pair.Substring(0, $fxwr_eq) -cne $fxwr_n) { $fxwr_sv += $fxwr_pair } }',
+    '    $fxwr_sv += ($fxwr_n + [string][char]61 + (fx-svenc $fxwr_v)); $env:FAUXNIX_SETVALS = ($fxwr_sv -join [string][char]10)',
+    '  }',
+    // EOF on a partial record: bash assigns it, returns non-zero, and the
+    // while test fails. The loop status stays the previous body.
+    '  if (-not $fxwr_nl) { $script:fx_exit = $fxwr_st; break }',
+    '  $script:fx_exit = 0',
+    '  $fx_prev = [string]$script:fx_exit',
+    '  $script:fx_exit = 0',
+    '  try {',
+  ];
+  for (const l of body.split('\n')) lines.push(l ? '    ' + l : l);
+  lines.push(
+    '  } finally {',
+    '    $fxwr_st = $script:fx_exit',
+    '    $fx_prev = [string]$script:fx_exit',
+    '  }',
+    '}',
+  );
+  return lines.join('\n');
+}
+
 function stdinTarget(c: ShellCommand): string | null {
   let t: string | null = null;
   for (const r of c.redirects) {
@@ -1685,11 +1867,17 @@ export function translatePipelineBody(p: {
   for (let i = 0; i < p.commands.length; i++) {
     const c = p.commands[i];
     const hasStdin = i > 0 || c.redirects.some((r) => r.op === '<' || r.op === '<<');
-    const position: PipelineCtx['position'] =
+    let position: PipelineCtx['position'] =
       i === 0 ? 'first' : i === p.commands.length - 1 ? 'last' : 'middle';
+    if (translation.stagePosition && i === p.commands.length - 1) {
+      position = translation.stagePosition;
+    }
     if (c.kind === 'If') bodies.push(translateIf(c, translation));
     else if (c.kind === 'For') bodies.push(translateFor(c, translation));
-    else if (c.kind === 'While') bodies.push(translateWhile(c, translation));
+    else if (c.kind === 'While') {
+      if (i > 0) bodies.push(translateWhileReadPipe(c, translation));
+      else bodies.push(translateWhile(c, translation));
+    }
     else if (c.kind === 'Case') bodies.push(translateCase(c, translation));
     else if (c.kind === 'Function') bodies.push(translateFunction(c, translation));
     else if (isLoopControl(c)) bodies.push(translateLoopControl(c, p.commands.length > 1));
