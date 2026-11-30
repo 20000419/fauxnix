@@ -880,16 +880,60 @@ function startsWithUnquotedOpenParen(w: Word): boolean {
   return p.kind === 'Text' && !p.escaped && p.text.startsWith('(');
 }
 
-/** `NAME+=` (scalar or array append) — out of scope for C-2. */
-function isAppendAssignment(w: Word): boolean {
+/** Command-position `((` … `))` (not `$(( ))`, which the lexer already folded). */
+function isArithCommandStart(w: Word): boolean {
   let s = '';
   for (const p of w) {
-    if (p.kind === 'Text' && !p.escaped) s += p.text;
-    else break;
-    if (/^[A-Za-z_][A-Za-z0-9_]*\+=/.test(s)) return true;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(s)) return false;
+    if (p.kind !== 'Text' || p.escaped) return false;
+    s += p.text;
+    if (s.length >= 2) return s.startsWith('((');
+    if (s !== '(') return false;
   }
-  return /^[A-Za-z_][A-Za-z0-9_]*\+=/.test(s);
+  return false;
+}
+
+/** Drop the outer `((` `))` pair. Inner parens stay for fx-arith. */
+function stripOuterDoubleParen(words: Word[]): Word {
+  const flat: Word = [];
+  for (let wi = 0; wi < words.length; wi++) {
+    if (wi > 0) flat.push({ kind: 'Text', text: ' ' });
+    for (const p of words[wi]) {
+      if (p.kind === 'Text' || p.kind === 'SingleQuoted') flat.push({ ...p });
+      else if (p.kind === 'DoubleQuoted') flat.push({ kind: 'DoubleQuoted', parts: p.parts.slice() });
+      else flat.push(p);
+    }
+  }
+  let need = 2;
+  for (let i = 0; i < flat.length && need > 0; i++) {
+    const p = flat[i];
+    if (p.kind !== 'Text' || p.escaped) break;
+    let t = p.text;
+    while (need > 0 && t.startsWith('(')) {
+      t = t.slice(1);
+      need--;
+    }
+    flat[i] = { kind: 'Text', text: t, escaped: p.escaped };
+    if (t.length > 0) break;
+  }
+  if (need !== 0) {
+    throw new FauxnixParseError('fauxnix: unclosed (( arithmetic command');
+  }
+  need = 2;
+  for (let i = flat.length - 1; i >= 0 && need > 0; i--) {
+    const p = flat[i];
+    if (p.kind !== 'Text' || p.escaped) break;
+    let t = p.text;
+    while (need > 0 && t.endsWith(')')) {
+      t = t.slice(0, -1);
+      need--;
+    }
+    flat[i] = { kind: 'Text', text: t, escaped: p.escaped };
+    if (t.length > 0) break;
+  }
+  if (need !== 0) {
+    throw new FauxnixParseError('fauxnix: unclosed (( arithmetic command');
+  }
+  return flat.filter((p) => !(p.kind === 'Text' && p.text === ''));
 }
 
 function cloneWord(w: Word): Word {
@@ -1320,6 +1364,7 @@ export function parseCommand(input: string): CommandList {
     let redirects: Redirect[] = [];
     let name: Word | null = null;
     const args: Word[] = [];
+    let arithClosed = false;
 
     for (;;) {
       const t = peek();
@@ -1456,12 +1501,39 @@ export function parseCommand(input: string): CommandList {
 
       const word = t.parts!;
 
-      // assignment prefix before command name?
-      if (name === null && isAppendAssignment(word)) {
+      // `((expr))` is a compound command, not a simple word and not `+=`.
+      if (name === null && isArithCommandStart(word)) {
+        if (assignments.length > 0) {
+          throw new FauxnixParseError("fauxnix: syntax error near unexpected token `('");
+        }
+        const chunks: Word[] = [];
+        let depth = 0;
+        const take = (w: Word): void => {
+          chunks.push(w);
+          depth += unquotedParenDelta(w);
+        };
+        take(word);
+        next();
+        while (depth > 0) {
+          const pk = peek();
+          if (pk.type !== 'WORD' || !pk.parts) {
+            throw new FauxnixParseError('fauxnix: unclosed (( arithmetic command');
+          }
+          take(pk.parts);
+          next();
+        }
+        name = [{ kind: 'Text', text: '((' }];
+        args.push(stripOuterDoubleParen(chunks));
+        arithClosed = true;
+        continue;
+      }
+      if (arithClosed) {
         throw new FauxnixParseError(
-          'fauxnix: `+=` append is not supported; use `A=(${A[@]} x)` or `A=(x y)` instead',
+          "fauxnix: syntax error near unexpected token `" + wordToString(word) + "'",
         );
       }
+
+      // assignment prefix before command name? (`NAME=` and `NAME+=`)
       if (name === null && isAssignment(word)) {
         next();
         const split = splitAssignment(word);
@@ -1485,6 +1557,7 @@ export function parseCommand(input: string): CommandList {
               name: split.name,
               value: values.length > 0 ? values[0] : [],
               values,
+              ...(split.append ? { append: true } : {}),
             });
             continue;
           }
@@ -1634,13 +1707,25 @@ export function parseCommand(input: string): CommandList {
         name += p.text;
         continue;
       }
-      name += p.text.slice(0, eq);
+      let namePiece = p.text.slice(0, eq);
+      // `+` is not a name character, so a `+` glued to `=` is the append operator.
+      // The lexer emits one Text part per character, so `+` and `=` are often
+      // separate parts (`A`, `+`, `=`, `x`) rather than a single `+=`.
+      let append = false;
+      if (namePiece.endsWith('+')) {
+        append = true;
+        namePiece = namePiece.slice(0, -1);
+      } else if (namePiece === '' && name.endsWith('+')) {
+        append = true;
+        name = name.slice(0, -1);
+      }
+      name += namePiece;
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return null;
       const value: Word = [];
       const tail = p.text.slice(eq + 1);
       if (tail) value.push({ ...p, text: tail });
       value.push(...w.slice(idx + 1));
-      return { name, value };
+      return append ? { name, value, append: true } : { name, value };
     }
     return null;
   }

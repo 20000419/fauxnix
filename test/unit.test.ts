@@ -295,9 +295,7 @@ describe('parser', () => {
     expect(cmd.args[1][0].slice).toBeUndefined();
   });
 
-  it('rejects A+=(x) and ${name/#} / ${arr[@]:0:2} with an alternative', () => {
-    expect(() => parse('A+=(x)')).toThrow(/\$\{A\[@\]\} x/);
-    expect(() => parse('A+=(x)')).toThrow(/A=\(x y\)/);
+  it('rejects ${name/#} / ${arr[@]:0:2} with an alternative', () => {
     expect(() => parse('echo ${X/#a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     expect(() => parse('echo ${X/%a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     expect(() => parse('echo ${A[@]:0:2}')).toThrow(/\$\{name:offset:length\}/);
