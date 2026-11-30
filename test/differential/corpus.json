@@ -1450,6 +1450,699 @@
       "id": "wc-bmp-unicode-scalars",
       "cmd": "printf 'A你é\\n' | LC_ALL=C.UTF-8 wc -m",
       "source": "test/textio-system-correctness.windows.test.ts / quality audit"
+    },
+    {
+      "id": "t14-here-quoted-lines",
+      "cmd": "cat << 'EOF'\nalpha\nbeta\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-strip-tabs",
+      "cmd": "cat <<- EOF\n\tone\n\t\tdeep\n\ttab\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-cmdsub",
+      "cmd": "cat << EOF\nnow=$(echo sub)\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-var",
+      "cmd": "NAME=world; cat << EOF\nhello $NAME\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-json",
+      "cmd": "V=x; cat << EOF\njson: {\"k\": \"$V\"}\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-fallback",
+      "cmd": "T14H=; cat <<EOF\n[${T14H:-fallback}]\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-arith",
+      "cmd": "cat <<EOF\n$((6*7))\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-quoted-meta",
+      "cmd": "cat <<'EOF'\n$HOME $(echo x) `date`\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-escaped-tag",
+      "cmd": "cat <<\\EOF\n$HOME\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-strip-quoted",
+      "cmd": "cat <<-'EOF'\n\tindented\n\tEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-glued-tag",
+      "cmd": "cat <<-TAG\n\tglued\n\tTAG",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-wc-lines",
+      "cmd": "wc -l << EOF\na\nb\nc\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-empty-bytes",
+      "cmd": "wc -c << EOF\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-grep",
+      "cmd": "grep b << EOF\nabc\nbde\nxyz\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-sort",
+      "cmd": "sort << 'EOF'\nb\na\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-to-file",
+      "cmd": "cat << 'EOF' > out.txt\nwritten\nEOF\ncat out.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-append",
+      "cmd": "cat <<'EOF' > t14h.txt\none\nEOF\ncat <<'EOF' >> t14h.txt\ntwo\nEOF\ncat t14h.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-last-wins",
+      "cmd": "cat << A << B\nfirst\nA\nsecond\nB",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-grep-count",
+      "cmd": "grep a <<EOF | wc -l\napple\nbee\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-head",
+      "cmd": "head -1 <<EOF\nfirst\nsecond\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-pipe-head",
+      "cmd": "cat <<EOF | head -2\nline1\nline2\nline3\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-blank-line",
+      "cmd": "cat << 'EOF'\na\n\nb\nEOF",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-here-then-echo",
+      "cmd": "cat <<'EOF'\nz\nEOF\necho after",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-empty-pid",
+      "cmd": "echo \"[$!]\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-true",
+      "cmd": "true & wait \"$!\"; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-false",
+      "cmd": "false & wait \"$!\"; echo code=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-sleep",
+      "cmd": "sleep 1 & wait $!; echo code=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-all",
+      "cmd": "true & true & wait; echo all=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-bare-wait-ignores-status",
+      "cmd": "false & wait; echo bare=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-pid-nonempty",
+      "cmd": "true & test -n \"$!\"; echo nonzero=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-touch-wait",
+      "cmd": "touch t14bg.txt & wait; test -f t14bg.txt && echo yes",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-saved-pid",
+      "cmd": "true & pid=$!; wait \"$pid\"; echo waited=$?; unset pid",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-saved-fail",
+      "cmd": "false & pid=$!; wait $pid; echo fail=$?; unset pid",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-wait-last-pid",
+      "cmd": "false & true & wait \"$!\"; echo last=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-bare-wait-two",
+      "cmd": "true & false & wait; echo both=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-bg-sleep-zero",
+      "cmd": "sleep 0 & wait; echo slept=$?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-true-true-false",
+      "cmd": "true | true | false; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-false-false-true",
+      "cmd": "false | false | true; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-false-true-false",
+      "cmd": "false | true | false; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-grep-grep-ok",
+      "cmd": "printf 'a\\nb\\nc\\n' | grep b | grep b; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-fail-then-cat",
+      "cmd": "printf 'a\\nb\\nc\\n' | grep z | cat; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-grep-then-fail",
+      "cmd": "printf 'a\\n' | grep a | grep z; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-and-or",
+      "cmd": "printf 'a\\nb\\n' | grep z && echo YES || echo NO",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-false-and-or",
+      "cmd": "true | false && echo Y || echo N",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-tr-tr",
+      "cmd": "echo a | tr a b | tr b c",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-grep-v-wc",
+      "cmd": "printf 'a\\nb\\nc\\n' | grep -v b | wc -l",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-four-stage-status",
+      "cmd": "true | false | true | false; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-pipe-grep-sort-uniq-wc",
+      "cmd": "printf 'x\\ny\\nx\\n' | grep x | sort | uniq | wc -l",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-append-three",
+      "cmd": "echo one > t14r.txt; echo two >> t14r.txt; echo three >> t14r.txt; cat t14r.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-printf-append",
+      "cmd": "printf 'A\\n' > t14r2.txt; printf 'B\\n' >> t14r2.txt; cat t14r2.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-stdout-null",
+      "cmd": "node emit-streams.js >/dev/null; echo AFTER",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-both-null",
+      "cmd": "node emit-streams.js >/dev/null 2>&1; echo AFTER",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-last-file-wins",
+      "cmd": "echo hi > t14a.txt > t14b.txt; echo SEP; cat t14a.txt; echo SEP; cat t14b.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-in-out",
+      "cmd": "cat < letters.txt > t14c.txt; cat t14c.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-stdin-append",
+      "cmd": "cat < three.txt > t14c2.txt; cat < letters.txt >> t14c2.txt; cat t14c2.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-grep-file",
+      "cmd": "grep apple fruits.txt > t14g.txt; cat t14g.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-stdout-to-stderr",
+      "cmd": "echo stdout >&2",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-colon-empty",
+      "cmd": ": > t14empty.txt; wc -c < t14empty.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-head-tail-append",
+      "cmd": "head -1 fruits.txt > t14h.txt; tail -1 fruits.txt >> t14h.txt; cat t14h.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-redir-pipe-to-file",
+      "cmd": "cat < fruits.txt | head -1 > t14ph.txt; cat t14ph.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-single-space",
+      "cmd": "printf '<%s>\\n' 'a b'",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-double-space",
+      "cmd": "printf '<%s>\\n' \"c d\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-empty-single",
+      "cmd": "printf '<%s>\\n' ''",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-empty-double",
+      "cmd": "printf '<%s>\\n' \"\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-single-inside-double",
+      "cmd": "printf '<%s>\\n' \"a'b\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-escaped-space",
+      "cmd": "printf '<%s>\\n' a\\ b",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-escaped-single",
+      "cmd": "printf '<%s>\\n' 'it'\\''s'",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-var-vs-literal",
+      "cmd": "T14Q=var; printf '<%s>\\n' \"$T14Q\" '$T14Q'; unset T14Q",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-single-glob",
+      "cmd": "printf '<%s>\\n' '*.txt'",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-escaped-glob",
+      "cmd": "printf '<%s>\\n' \\*.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-unmatched-glob",
+      "cmd": "printf '%s\\n' missing-glob-zz*",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-quote-echo-splits",
+      "cmd": "echo hello    world",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-unset-dash",
+      "cmd": "unset T14P; echo \"[${T14P-was-unset}]\"; echo \"[${T14P:-was-empty}]\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-empty-dash",
+      "cmd": "T14P=; echo \"[${T14P-was-unset}]\"; echo \"[${T14P:-was-empty}]\"; unset T14P",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-set-dash",
+      "cmd": "T14P=v; echo \"[${T14P-was-unset}]\"; echo \"[${T14P:-was-empty}]\"; unset T14P",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-unset-plus",
+      "cmd": "unset T14P; echo \"[${T14P+set}]\"; echo \"[${T14P:+set}]\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-empty-plus",
+      "cmd": "T14P=; echo \"[${T14P+set}]\"; echo \"[${T14P:+set}]\"; unset T14P",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-array-at",
+      "cmd": "T14A=(p q r); echo ${T14A[2]}; printf '<%s>\\n' \"${T14A[@]}\"; unset T14A",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-slice-all",
+      "cmd": "T14S=xyz; echo ${T14S:0}; unset T14S",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-param-slice-neg",
+      "cmd": "T14S=abcd; echo ${T14S: -2}; unset T14S",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-case-empty",
+      "cmd": "case '' in '') echo empty;; *) echo other;; esac",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-case-prefix",
+      "cmd": "case apple in app*) echo prefix;; *) echo no;; esac",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-case-qmark",
+      "cmd": "case xyz in x?z) echo q;; *) echo no;; esac",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-case-class",
+      "cmd": "case ABC in [Aa]*) echo class;; *) echo no;; esac",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-case-arms",
+      "cmd": "case b in a) echo A;; b) echo B;; c) echo C;; esac",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-case-digit",
+      "cmd": "case 10 in [0-9]*) echo digit;; *) echo no;; esac",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-basename",
+      "cmd": "basename fruits.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-basename-suffix",
+      "cmd": "basename fruits.txt .txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-dirname",
+      "cmd": "dirname fruits.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-rm",
+      "cmd": "echo z > t14rm.txt; rm t14rm.txt; test -e t14rm.txt; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-mv",
+      "cmd": "echo m > t14m1.txt; mv t14m1.txt t14m2.txt; cat t14m2.txt; test -e t14m1.txt; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-ln",
+      "cmd": "echo L > t14src.txt; ln t14src.txt t14hard.txt; cat t14hard.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-cp-r",
+      "cmd": "mkdir -p t14s/sub; echo R > t14s/sub/f.txt; cp -r t14s t14d; cat t14d/sub/f.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-file-mkdir-deep",
+      "cmd": "mkdir -p deep/a/b; test -d deep/a/b && echo yes",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-while-and",
+      "cmd": "i=0; while true && [ \"$i\" -lt 2 ]; do i=$((i+1)); false; done; echo \"$i\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-while-colon",
+      "cmd": "i=0; while : && [ \"$i\" -lt 2 ]; do i=$((i+1)); false; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-until-body",
+      "cmd": "i=0; until [ \"$i\" -eq 2 ]; do echo \"body=$?\"; i=$((i+1)); false; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-for-status",
+      "cmd": "true; for i in 1 2; do echo $?; false; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-cmdsub-if",
+      "cmd": "if true; then echo \"$(false)\"; echo $?; fi",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-assign-fail",
+      "cmd": "true; x=$(false); echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-prefix-runs",
+      "cmd": "true; x=$(false) echo ok; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-prefix-printenv",
+      "cmd": "true; x=$(false) y=$? printenv y; echo $?",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-continue",
+      "cmd": "i=0; while [ \"$i\" -lt 2 ]; do i=$((i+1)); if [ \"$i\" -eq 2 ]; then continue; fi; false; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-continue-rc",
+      "cmd": "i=0; while [ \"$i\" -lt 2 ]; do i=$((i+1)); [ \"$i\" -eq 2 ] && continue; false; done; echo \"rc=$?\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-continue-and",
+      "cmd": "i=0; while [ \"$i\" -lt 2 ]; do i=$((i+1)); if [ \"$i\" -eq 2 ]; then false; continue; fi; false; done && echo ok",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-status-break",
+      "cmd": "i=0; while [ \"$i\" -lt 2 ]; do i=$((i+1)); false; break; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-lex-for-do-word",
+      "cmd": "for x in do; do echo \"$x\"; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-lex-for-empty",
+      "cmd": "for x in; do echo wrong; done",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-lex-tilde",
+      "cmd": "printf '%s\\n' \\~ \\~/docs '~' \"~\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-lex-array",
+      "cmd": "FX_ARRAY=(x y); printf \"%s\\n\" \"${FX_ARRAY[@]}\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-awk-printf-raw",
+      "cmd": "awk '{printf \"%s\", $1}' nums.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-awk-begin-end",
+      "cmd": "awk 'BEGIN {print \"start\"} {printf \"%s\", $1} END {print \"end\"}' nums.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-awk-percent",
+      "cmd": "awk 'BEGIN {printf \"{literal}%%\"}'",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-awk-exit-end",
+      "cmd": "awk '{printf \"%s\", $1; exit} END {printf \"%s\", \"end\"}' nums.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-awk-cmdsub-strip",
+      "cmd": "printf '<%s>' \"$(awk '{printf \"%s\", $1}' nums.txt)\"",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-awk-ofs",
+      "cmd": "awk 'BEGIN {OFS=\":\"; printf \"%s\", \"pre\"} {print $1, $2}' nums.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-sort-ignore-case-long",
+      "cmd": "sort --ignore-case mixed-case.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "mixed-case.txt": "banana\nApple\napple\nBanana\n"
+      }
+    },
+    {
+      "id": "t14-sort-ignore-case-unique",
+      "cmd": "sort -fu mixed-case.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "mixed-case.txt": "banana\nApple\napple\nBanana\n"
+      }
+    },
+    {
+      "id": "t14-sort-ignore-case-key",
+      "cmd": "sort -f -k1,1 case-keys.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "case-keys.txt": "apple z\nAPPLE a\nbanana z\nBanana a\n"
+      }
+    },
+    {
+      "id": "t14-sort-ignore-case-pipe",
+      "cmd": "printf 'b\\nB\\na\\nA\\n' | sort -f",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-cout-uniq-c",
+      "cmd": "uniq -c dups.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "dups.txt": "a\na\nb\nc\nc\nc\n"
+      }
+    },
+    {
+      "id": "t14-cout-uniq-cd",
+      "cmd": "uniq -cd dups.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "dups.txt": "a\na\nb\nc\nc\nc\n"
+      }
+    },
+    {
+      "id": "t14-cout-tac-two",
+      "cmd": "tac first.txt second.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "first.txt": "a1\na2\n",
+        "second.txt": "b1\nb2\n"
+      }
+    },
+    {
+      "id": "t14-cout-tac-blank",
+      "cmd": "tac blank.txt second.txt",
+      "source": "T14 / #118 differential expansion",
+      "files": {
+        "second.txt": "b1\nb2\n",
+        "blank.txt": "top\n\nbottom\n"
+      }
+    },
+    {
+      "id": "t14-text-grep-h",
+      "cmd": "grep -h apple fruits.txt letters.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-grep-o",
+      "cmd": "grep -o apple fruits.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-sed-anchor",
+      "cmd": "sed 's/^/X/' letters.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-tr-class",
+      "cmd": "printf 'AbC\\n' | tr '[:lower:]' '[:upper:]'",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-seq-step",
+      "cmd": "seq 1 2 7",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-seq-width",
+      "cmd": "seq -w 8 10",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-tail-from",
+      "cmd": "tail -n +2 three.txt",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-base64-d",
+      "cmd": "printf 'aGk=\\n' | base64 -d",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-exit",
+      "cmd": "exit 7",
+      "source": "T14 / #118 differential expansion"
+    },
+    {
+      "id": "t14-text-arith-shift",
+      "cmd": "echo $((1<<3))",
+      "source": "T14 / #118 differential expansion"
     }
   ]
 }
