@@ -714,6 +714,23 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
         };
       }
 
+      const strip = rest.match(/^(##|#|%%|%)(.*)$/);
+      if (strip) {
+        const kind = strip[1];
+        return {
+          part: {
+            kind: 'Var',
+            name: nm,
+            strip: {
+              side: kind === '%' || kind === '%%' ? 'suffix' : 'prefix',
+              greedy: kind === '##' || kind === '%%',
+              pat: strip[2],
+            },
+          },
+          next: nextPos,
+        };
+      }
+
       if (rest === '') {
         return { part: { kind: 'Var', name: nm }, next: nextPos };
       }

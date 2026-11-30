@@ -255,15 +255,18 @@ function sliceArgExpr(s: string): string {
 export function varExtraOf(p: WordPart): {
   replace?: { global: boolean; pat: string; repl: string };
   slice?: { offset: string; length?: string };
+  strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
 } | undefined {
   if (p.kind !== 'Var') return undefined;
-  if (!p.replace && !p.slice) return undefined;
+  if (!p.replace && !p.slice && !p.strip) return undefined;
   const extra: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
+    strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
   } = {};
   if (p.replace) extra.replace = p.replace;
   if (p.slice) extra.slice = p.slice;
+  if (p.strip) extra.strip = p.strip;
   return extra;
 }
 
@@ -276,8 +279,23 @@ export function varExpr(
   extra?: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
+    strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
   },
 ): string {
+  if (extra && extra.strip) {
+    const st = extra.strip;
+    return (
+      '(fx-strip (fx-scalar0 ' +
+      psStr(name) +
+      ') ' +
+      psStr(st.pat) +
+      ' ' +
+      (st.side === 'suffix' ? '$true' : '$false') +
+      ' ' +
+      (st.greedy ? '$true' : '$false') +
+      ')'
+    );
+  }
   if (extra && extra.replace) {
     const r = extra.replace;
     return (
@@ -2471,6 +2489,7 @@ const WRAP_HELPER_ORDER = [
   'fx-arrslice',
   'fx-casematch',
   'fx-subst',
+  'fx-strip',
   'fx-slice',
   'fx-winargv',
   'fx-cmdargv',
@@ -2510,6 +2529,7 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-arrslice': ['fx-arrload'],
   'fx-casematch': [],
   'fx-subst': [],
+  'fx-strip': [],
   'fx-slice': [],
   'fx-winargv': [],
   'fx-cmdargv': ['fx-winargv'],
@@ -2921,6 +2941,41 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $fx_rep = $repl.Replace([string][char]36, ([string][char]36 + [string][char]36))',
       '  if ($all) { return $rx.Replace($s, $fx_rep) }',
       '  return $rx.Replace($s, $fx_rep, 1)',
+      '}',
+    ],
+    'fx-strip': [
+      // Same glob subset as fx-subst: * and ? only. [abc] is literal, not a class.
+      'function fx-strip($s, $pat, $suffix, $greedy) {',
+      '  if ($null -eq $s) { return \'\' }',
+      '  $s = [string]$s',
+      '  $pat = [string]$pat',
+      '  if ($pat -eq \'\') { return $s }',
+      '  $glob = $false',
+      '  foreach ($fx_c in $pat.ToCharArray()) {',
+      '    if ($fx_c -eq [char]42 -or $fx_c -eq [char]63) { $glob = $true; break }',
+      '  }',
+      '  if (-not $glob) {',
+      '    if ($suffix) {',
+      '      if ($s.Length -ge $pat.Length -and $s.EndsWith($pat)) { return $s.Substring(0, $s.Length - $pat.Length) }',
+      '      return $s',
+      '    }',
+      '    if ($s.StartsWith($pat)) { return $s.Substring($pat.Length) }',
+      '    return $s',
+      '  }',
+      '  $star = $(if ($greedy) { \'.*\' } else { \'.*?\' })',
+      '  $sb = New-Object System.Text.StringBuilder',
+      '  foreach ($fx_c in $pat.ToCharArray()) {',
+      '    if ($fx_c -eq [char]42) { [void]$sb.Append($star); continue }',
+      '    if ($fx_c -eq [char]63) { [void]$sb.Append(\'.\'); continue }',
+      '    [void]$sb.Append([regex]::Escape([string]$fx_c))',
+      '  }',
+      '  $src = $sb.ToString()',
+      '  $anchored = $(if ($suffix) { \'(\' + $src + \')$\' } else { \'^(\' + $src + \')\' })',
+      '  $rx = New-Object System.Text.RegularExpressions.Regex($anchored, [System.Text.RegularExpressions.RegexOptions]::Singleline)',
+      '  $m = $rx.Match($s)',
+      '  if (-not $m.Success) { return $s }',
+      '  if ($suffix) { return $s.Substring(0, $m.Index) }',
+      '  return $s.Substring($m.Index + $m.Length)',
       '}',
     ],
     'fx-arrslice': [
