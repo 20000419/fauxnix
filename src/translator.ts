@@ -295,9 +295,10 @@ export function varExpr(
   if (extra && extra.slice) {
     const off = sliceArgExpr(extra.slice.offset);
     const len = extra.slice.length !== undefined ? sliceArgExpr(extra.slice.length) : '$null';
-    // Scalar context (assignment, mixed word): join like ${name[@]} via fx-ifs1.
-    // Argv splats go through splatSpec → fx-arrslice instead of this string.
-    if (index === '@') {
+    // Scalar / quoted-* context: join via fx-ifs1 (bash "${name[*]:…}" and
+    // assignments). Argv splats (${name[@]} / unquoted ${name[*]}) go through
+    // splatSpec → fx-arrslice instead of this string.
+    if (index === '@' || index === '*') {
       return '((@(fx-arrslice ' + psStr(name) + ' ' + off + ' ' + len + ') -join (fx-ifs1)))';
     }
     return '(fx-slice (fx-scalar0 ' + psStr(name) + ') ' + off + ' ' + len + ')';
@@ -707,7 +708,8 @@ function wordPartsForSplat(w: Word): { part: WordPart; quoted: boolean }[] {
 /**
  * `${name[@]}` / `"pre${name[@]}post"` — one argv per element.
  * `${name[@]:offset:length}` splats the same way, loaded via fx-arrslice.
- * Unquoted `${name[*]}` also splats (bash); quoted `"${name[*]}"` stays one join.
+ * Unquoted `${name[*]}` / `${name[*]:offset:length}` also splat (bash);
+ * quoted `"${name[*]}"` / `"${name[*]:offset:length}"` stay one IFS join.
  * `$@` / unquoted `$*` splat like `${arr[@]}`; quoted `"$@"` still splats.
  */
 export function splatSpec(w: Word): {
