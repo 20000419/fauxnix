@@ -2335,11 +2335,24 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       "      if ($env:FAUXNIX_NATIVE_SPOOL_DIR) { [void][IO.Directory]::CreateDirectory($env:FAUXNIX_NATIVE_SPOOL_DIR); $fx_no = Join-Path $env:FAUXNIX_NATIVE_SPOOL_DIR (([guid]::NewGuid().ToString('N')) + '.out') }",
       '      else { $fx_no = [IO.Path]::GetTempFileName() }',
       '    }',
-      '    [void]$p.Start()',
+      // chcp 65001 makes Console.InputEncoding a UTF-8 encoder whose preamble
+      // is EF BB BF. Process.Start copies that encoding onto the stdin
+      // StreamWriter, which emits the BOM as the writer is created. Swap in
+      // the no-preamble encoder ($enc) for the start call only.
+      '    $fx_prevInEnc = [Console]::InputEncoding',
+      '    try { [Console]::InputEncoding = $enc } catch {}',
+      '    try { [void]$p.Start() } finally { try { [Console]::InputEncoding = $fx_prevInEnc } catch {} }',
       '    if ($term) { $outTask = [FauxnixTextPump]::CopyAsync($p.StandardOutput, [Console]::Out) }',
       '    else { $outTask = [FauxnixTextPump]::CopyFileAsync($p.StandardOutput, $fx_no) }',
       '    $errTask = [FauxnixTextPump]::CopyAsync($p.StandardError, [Console]::Error)',
-      '    foreach ($fx_ln in $input) { $p.StandardInput.WriteLine([string]$fx_ln) }',
+      // Write the reconstructed bytes ourselves. StreamWriter.WriteLine would
+      // append a CRLF even when the one upstream item already ends in LF.
+      '    $fx_nitems = @($input | ForEach-Object { [string]$_ })',
+      "    $fx_nraw = ''",
+      '    if ($fx_nitems.Count -eq 1) { $fx_nraw = [string]$fx_nitems[0] }',
+      '    elseif ($fx_nitems.Count -gt 1) { $fx_nraw = (($fx_nitems -join [string][char]10) + [string][char]10) }',
+      '    $fx_nbytes = $enc.GetBytes($fx_nraw)',
+      '    if ($fx_nbytes.Length -gt 0) { $p.StandardInput.BaseStream.Write($fx_nbytes, 0, $fx_nbytes.Length) }',
       '    $p.StandardInput.Close()',
       '    [void][System.Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))',
       '    [void]$p.WaitForExit()',
