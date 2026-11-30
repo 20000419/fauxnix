@@ -675,6 +675,9 @@ const type: Handler = (args) => {
     '$fx_ns = ' + textArgs(ws),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_b -contains $fx_n) { $fx_n + ' is /usr/bin/' + $fx_n }",
+    // Same lookup order as command -v: builtins first, then a session
+    // function, then PATH. (#299)
+    "  elseif ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_n)) { $fx_n + ' is a function' }",
     '  else {',
     '    $fx_w = fx-which $fx_n',
     "    if ($fx_w -eq '') { [Console]::Error.WriteLine('bash: type: ' + $fx_n + ': not found'); $script:fx_exit = 1 }",
@@ -721,7 +724,12 @@ const commandCmd: Handler = (args, ctx) => {
       identify === 'verbose'
         ? "  if ($fx_b -contains $fx_n) { $fx_n + ' is /usr/bin/' + $fx_n }"
         : "  if ($fx_b -contains $fx_n) { '/usr/bin/' + $fx_n }",
-      '  else {',
+      // Functions cannot override builtins in fauxnix, so the builtin
+      // branch stays first. Other names: report a session function
+      // before PATH, like bash `command -v`. (#299)
+      "  elseif ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_n)) {",
+      identify === 'verbose' ? "    $fx_n + ' is a function'" : '    $fx_n',
+      '  } else {',
       '    $fx_w = fx-which $fx_n',
       "    if ($fx_w -eq '') { $script:fx_exit = 1 }",
       identify === 'verbose'
@@ -743,6 +751,7 @@ const commandCmd: Handler = (args, ctx) => {
     ctx.position,
     ctx.hasStdin,
     ctx.translationMode === 'pure' ? PURE_TRANSLATION : EXECUTE_TRANSLATION,
+    { skipFunctions: true },
   );
 };
 
