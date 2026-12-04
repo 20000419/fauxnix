@@ -215,28 +215,31 @@ export function paramExpr(
   name: string,
   op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?',
   word: string,
+  get?: string,
+  label?: string,
 ): string {
   const alt = paramWordExpr(word);
-  const get = '(fx-scalar0 ' + psStr(name) + ')';
+  const source = get ?? '(fx-scalar0 ' + psStr(name) + ')';
+  const shown = label ?? name;
   const empty = '($null -eq $fx_pv -or [string]$fx_pv -eq \'\')';
   const unset = '($null -eq $fx_pv)';
   if (op === ':-') {
-    return '$( $fx_pv = ' + get + '; if (' + empty + ') { ' + alt + ' } else { $fx_pv } )';
+    return '$( $fx_pv = ' + source + '; if (' + empty + ') { ' + alt + ' } else { $fx_pv } )';
   }
   if (op === '-') {
-    return '$( $fx_pv = ' + get + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
+    return '$( $fx_pv = ' + source + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
   }
   if (op === ':+') {
-    return '$( $fx_pv = ' + get + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
+    return '$( $fx_pv = ' + source + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
   }
   if (op === '+') {
-    return '$( $fx_pv = ' + get + '; if (' + unset + ') { \'\' } else { ' + alt + ' } )';
+    return '$( $fx_pv = ' + source + '; if (' + unset + ') { \'\' } else { ' + alt + ' } )';
   }
-  const msg = word === '' ? name + ': parameter null or not set' : name + ': ' + word;
+  const msg = word === '' ? shown + ': parameter null or not set' : shown + ': ' + word;
   const cond = op === ':?' ? empty : unset;
   return (
     '$( $fx_pv = ' +
-    get +
+    source +
     '; if (' +
     cond +
     ') { [Console]::Error.WriteLine(' +
@@ -280,10 +283,14 @@ export function varExpr(
 ): string {
   if (extra && extra.replace) {
     const r = extra.replace;
+    const src =
+      index !== undefined && index !== '@' && index !== '*'
+        ? '(fx-subget ' + psStr(name) + ' ' + psStr(index) + ')'
+        : '(fx-scalar0 ' + psStr(name) + ')';
     return (
-      '(fx-subst (fx-scalar0 ' +
-      psStr(name) +
-      ') ' +
+      '(fx-subst ' +
+      src +
+      ' ' +
       psStr(r.pat) +
       ' ' +
       psStr(r.repl) +
@@ -300,9 +307,23 @@ export function varExpr(
     if (index === '@') {
       return '((@(fx-arrslice ' + psStr(name) + ' ' + off + ' ' + len + ') -join (fx-ifs1)))';
     }
+    if (index !== undefined && index !== '*') {
+      return '(fx-slice (fx-subget ' + psStr(name) + ' ' + psStr(index) + ') ' + off + ' ' + len + ')';
+    }
     return '(fx-slice (fx-scalar0 ' + psStr(name) + ') ' + off + ' ' + len + ')';
   }
-  if (param) return paramExpr(name, param.op, param.word);
+  if (param) {
+    if (index !== undefined && index !== '@' && index !== '*') {
+      return paramExpr(
+        name,
+        param.op,
+        param.word,
+        '(fx-subget ' + psStr(name) + ' ' + psStr(index) + ')',
+        name + '[' + index + ']',
+      );
+    }
+    return paramExpr(name, param.op, param.word);
+  }
   if (length) {
     if (index === '@' || index === '*') {
       return '@(fx-arrload ' + psStr(name) + ').Count';
