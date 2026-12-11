@@ -67,6 +67,8 @@ const FOR_IN_PIPELINE_MSG =
   'fauxnix: for in a pipeline is not supported. Run the for as its own list segment instead of piping into it.';
 const CSTYLE_FOR_CLAUSES_MSG =
   'fauxnix: C-style for needs ((init; cond; step)) — exactly two semicolons (an empty clause is blank, not omitted)';
+const PROC_SUBST_MSG =
+  'fauxnix: process substitution <(...) / >(...) is not supported yet; write the producer to a temporary file and redirect that instead';
 
 export function tokenize(input: string): Token[] {
   const tokens: Token[] = [];
@@ -238,6 +240,11 @@ export function tokenize(input: string): Token[] {
       }
     }
     if (matched) {
+      // `<(cmd)` / `>(cmd)` is process substitution, not a redirect to a
+      // file named `(cmd)`. The AST already lists this as fail-loud.
+      if ((matched === '<' || matched === '>') && input[i + matched.length] === '(') {
+        throw new FauxnixParseError(PROC_SUBST_MSG);
+      }
       // bash folds a leading fd digit into the redirect: `2>`, `2>>`, `2>&1`
       const isRedirectish =
         matched[0] === '>' || matched[0] === '<' || matched === '&>' || matched === '&>>';

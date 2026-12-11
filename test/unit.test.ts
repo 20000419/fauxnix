@@ -190,6 +190,20 @@ describe('parser', () => {
     expect(firstSimpleCommand(parse('wc -l < f')).redirects[0].op).toBe('<');
   });
 
+  it('fails loud on process substitution instead of treating it as a redirect', () => {
+    const msg = /^fauxnix: process substitution <\(\.\.\.\) \/ >\(\.\.\.\) is not supported yet; write the producer to a temporary file and redirect that instead$/;
+    expect(() => parse('cat <(echo hi)')).toThrow(FauxnixParseError);
+    expect(() => parse('cat <(echo hi)')).toThrow(msg);
+    expect(() => parse('echo >(cat)')).toThrow(msg);
+    expect(() => parse('echo foo <(echo hi)')).toThrow(msg);
+    expect(() => parse('echo<(echo hi)')).toThrow(msg);
+    expect(() => parse('2<(echo hi)')).toThrow(msg);
+    // Quoted lookalikes stay ordinary words; `<<(` is a heredoc, not <(.
+    expect(firstSimpleCommand(parse("echo '<(x)'")).args.map(wordToString)).toEqual(['<(x)']);
+    expect(firstSimpleCommand(parse('echo "<(x)"')).args.map(wordToString)).toEqual(['<(x)']);
+    expect(() => parse('cat <<EOF\nbody\nEOF')).not.toThrow();
+  });
+
   it('parses assignment prefixes', () => {
     const cmd = firstSimpleCommand(parse('FOO=bar baz'));
     expect(cmd.assignments).toHaveLength(1);
