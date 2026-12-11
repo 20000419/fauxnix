@@ -299,9 +299,10 @@ describe('parser', () => {
     expect(() => parse('A+=(x)')).not.toThrow();
     expect(() => parse('echo ${X/#a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     expect(() => parse('echo ${X/%a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
-    // ${A[@]:off:len} is fx-arrslice. Element and * slices stay rejected.
-    expect(() => parse('echo ${A[0]:1:2}')).toThrow(/\$\{name:offset:length\}/);
-    expect(() => parse('echo ${A[*]:1:2}')).toThrow(/\$\{name:offset:length\}/);
+    // ${A[@]:off:len} and ${A[*]:off:len} are fx-arrslice (#276, #301);
+    // element slices parse and translate as scalar substrings (#303).
+    expect(() => parse('echo ${A[*]:1:2}')).not.toThrow();
+    expect(() => parse('echo ${A[0]:1:2}')).not.toThrow();
     expect(() => parse('echo ${A[@]:-1}')).toThrow(/\$\{name:offset:length\}/);
   });
 

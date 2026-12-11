@@ -644,9 +644,10 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
       if (rest === '') {
         return { part: { kind: 'Var', name: nm, index }, next: nextPos };
       }
-      // ${name[@]:offset} / ${name[@]:offset:length}. `+` / `-` glued to the colon
-      // are :+ / :-. Bash requires a space before a signed offset.
-      if (index === '@' && rest.startsWith(':')) {
+      // ${name[@]:offset} / ${name[@]:offset:length}, and the same forms with *.
+      // `+` / `-` glued to the colon are :+ / :-. Bash requires a space before
+      // a signed offset.
+      if ((index === '@' || index === '*') && rest.startsWith(':')) {
         const after = rest.slice(1);
         let t = 0;
         while (t < after.length && (after[t] === ' ' || after[t] === '\t')) t++;
@@ -657,7 +658,7 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
         if (!paramLead && lead !== '') {
           const sl = parseSliceSpec(after);
           if (sl) {
-            return { part: { kind: 'Var', name: nm, index: '@', slice: sl }, next: nextPos };
+            return { part: { kind: 'Var', name: nm, index, slice: sl }, next: nextPos };
           }
         }
       }
