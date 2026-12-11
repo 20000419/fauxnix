@@ -897,8 +897,12 @@ describe('translator', () => {
       translateCommandList(parse('for i in a b; do echo $i; done'))[0].body,
     ];
     for (const script of scripts) {
+      // Removals go through the .NET process API (no ShouldProcess at all —
+      // PS7's provider has prompted on resident hosts even with
+      // -Confirm:$false); every provider write that remains is Confirmed.
+      const netRemovals = script.match(/\[Environment\]::SetEnvironmentVariable\([^)]*, \$null, 'Process'\)/g) ?? [];
       const hits = script.match(envMutation) ?? [];
-      expect(hits.length).toBeGreaterThan(0);
+      expect(netRemovals.length + hits.length).toBeGreaterThan(0);
       for (const hit of hits) {
         expect(hit).toContain('-Confirm:$false');
       }
@@ -1201,7 +1205,7 @@ describe('translator', () => {
     const leak = translateCommandList(parse('FOO=bar echo x'))[0].script;
     expect(leak).toContain('try {');
     expect(leak).toContain('finally {');
-    expect(leak).toMatch(/Remove-Item -LiteralPath 'Env:\\FOO' -Confirm:\$false/);
+    expect(leak).toMatch(/\[Environment\]::SetEnvironmentVariable\('FOO', \$null, 'Process'\)/);
     const both = translateCommandList(parse('A=1 B=$A echo x'))[0].script;
     const evalB = both.indexOf('$env:A');
     const applyA = both.indexOf('$env:A =');
@@ -1679,7 +1683,7 @@ describe('CommandSpec agent-daily 60 (C-5 / #143)', () => {
     expect(bodyOf('pwd -L')).toContain('Get-Location');
     expect(bodyOf('cd -P .')).toContain('physical symlink/junction resolution');
     expect(bodyOf('pwd -P')).toContain('physical symlink/junction resolution');
-    expect(bodyOf('unset -v FX_C5')).toContain('Remove-Item');
+    expect(bodyOf('unset -v FX_C5')).toContain('SetEnvironmentVariable');
     for (const cmd of [
       'env -u FX_C5 printenv FX_C5',
       'env -uFX_C5 printenv FX_C5',

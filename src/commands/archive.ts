@@ -87,7 +87,7 @@ const PS_GZ_FNS = [
   '    while ($true) {',
   '      $fx_line = $fx_sr.ReadLine()',
   '      if ($null -eq $fx_line) { break }',
-  '      Write-Output -NoEnumerate $fx_line',
+  '      Write-Output $fx_line',
   '    }',
   '  } finally {',
   '    if ($null -ne $fx_sr) { $fx_sr.Dispose() } else { $fx_gz.Dispose() }',

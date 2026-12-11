@@ -1305,7 +1305,11 @@ export function wrapTempEnv(
   for (const u of unsets) {
     const uq = u.replace(/'/g, "''");
     lines.push(
-      '  Remove-Item -LiteralPath ' + psStr('Env:\\' + u) + ' -Confirm:$false -ErrorAction SilentlyContinue',
+      // .NET removal, not the Env: provider: PS7's provider ShouldProcess
+      // has thrown under a NonInteractive resident host even with
+      // -Confirm:$false (#297 follow-up). SetEnvironmentVariable(null)
+      // removes and is a no-op when already absent.
+      '  [Environment]::SetEnvironmentVariable(' + psStr(u) + ", $null, 'Process')",
     );
     lines.push('  fx-arrdrop ' + psStr(u));
     // `env -u NAME` must hide NAME from fx-envget / fx-isset for the
@@ -1413,9 +1417,9 @@ export function wrapTempEnv(
           save +
           '[' +
           psStr(n) +
-          ']) { Remove-Item -LiteralPath ' +
-          p +
-          ' -Confirm:$false -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
+          ']) { [Environment]::SetEnvironmentVariable(' +
+          psStr(n) +
+          ", $null, 'Process') } else { Set-Item -LiteralPath " +
           p +
           ' -Value ' +
           save +
@@ -1429,9 +1433,9 @@ export function wrapTempEnv(
           save +
           '[' +
           psStr(n) +
-          ']) { Remove-Item -LiteralPath ' +
-          p +
-          ' -Confirm:$false -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
+          ']) { [Environment]::SetEnvironmentVariable(' +
+          psStr(n) +
+          ", $null, 'Process') } else { Set-Item -LiteralPath " +
           p +
           ' -Value ' +
           save +
@@ -2845,7 +2849,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    if ($fx_eq -lt 1) { continue }',
       '    if ($fx_pair.Substring(0, $fx_eq) -cne $n) { continue }',
       '    $pay = $fx_pair.Substring($fx_eq + 1)',
-      '    if ($pay -eq [string][char]1) { return @() }',
+      '    if ($pay.Length -eq 1 -and $pay[0] -eq [char]1) { return @() }',
       '    $out = @()',
       '    foreach ($el in @($pay -split [string][char]30)) { $out += ,(fx-svdec $el) }',
       '    return $out',
@@ -2952,7 +2956,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-arrclr($n) {',
       '  $n = [string]$n',
       '  fx-arrdrop $n',
-      "  Remove-Item -LiteralPath ('Env:\\' + $n) -Confirm:$false -ErrorAction SilentlyContinue",
+      "  [Environment]::SetEnvironmentVariable($n, $null, 'Process')",
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  $fx_sv = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair } }; $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
@@ -3359,7 +3363,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    if ($fx_pair.Substring(0, $fx_eq) -ceq $n) { $hasSv = $true; $sv = $fx_pair.Substring($fx_eq + 1); break }',
       '  }',
       '  $rec = @{ n = $n; has = $has; val = $val; exp = $exp; uns = $uns; pack = $pack; hasSv = $hasSv; sv = $sv }',
-      '  Write-Output -NoEnumerate $rec',
+      '  return , $rec',
       '}',
     ],
     'fx-varset': [
@@ -3386,7 +3390,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
     'fx-varunset': [
       'function fx-varunset($n) {',
       '  $n = [string]$n',
-      "  Remove-Item -LiteralPath ('Env:\\' + $n) -Confirm:$false -ErrorAction SilentlyContinue",
+      "  [Environment]::SetEnvironmentVariable($n, $null, 'Process')",
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  fx-arrdrop $n',
@@ -3403,8 +3407,11 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-varrestore($rec) {',
       "  $n = [string]$rec['n']",
       "  $p = 'Env:\\' + $n",
+      // Provider removal has thrown PSInvalidOperationException (NonInteractive
+      // prompt) on PS7 resident hosts even with -Confirm:$false (#297); the
+      // .NET process-scope API removes without touching ShouldProcess.
       "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) -Confirm:$false }",
-      '  else { Remove-Item -LiteralPath $p -Confirm:$false -ErrorAction SilentlyContinue }',
+      "  else { [Environment]::SetEnvironmentVariable($n, $null, 'Process') }",
       "  if ($rec['exp']) {",
       "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  } else {',
@@ -3452,7 +3459,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    $rest = $stack.Substring($nl + 1)',
       '  }',
       "  if ($rest -eq '') {",
-      "    Remove-Item -LiteralPath 'Env:\\FAUXNIX_POS_STACK' -Confirm:$false -ErrorAction SilentlyContinue",
+      "    [Environment]::SetEnvironmentVariable('FAUXNIX_POS_STACK', $null, 'Process')",
       '  } else {',
       '    $env:FAUXNIX_POS_STACK = $rest',
       '  }',
@@ -3729,7 +3736,7 @@ while ($true) {
         $fx_en = [string]$fx_p.Name
         $fx_ev = [string]$fx_p.Value
         if ($fx_ev -eq '') {
-          Remove-Item -LiteralPath ('Env:\\' + $fx_en) -Confirm:$false -ErrorAction SilentlyContinue
+          [Environment]::SetEnvironmentVariable($fx_en, $null, 'Process')
         } else {
           Set-Item -LiteralPath ('Env:\\' + $fx_en) -Value $fx_ev -Confirm:$false
         }

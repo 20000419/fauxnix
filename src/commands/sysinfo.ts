@@ -265,7 +265,7 @@ const unset: Handler = (args) => {
     '$fx_ns = ' + textArgs(names),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_n -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { [Console]::Error.WriteLine(\"bash: unset: '\" + $fx_n + \"': not a valid identifier\"); $script:fx_exit = 1; continue }",
-    "  Remove-Item -LiteralPath ('Env:\\' + $fx_n) -Confirm:$false -ErrorAction SilentlyContinue",
+    "  [Environment]::SetEnvironmentVariable($fx_n, $null, 'Process')",
     "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) -join ';')",
     "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) + $fx_n) -join ';')",
     '  ' + emitSetValDelRuntime('$fx_n'),
