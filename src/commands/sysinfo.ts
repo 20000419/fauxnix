@@ -1769,7 +1769,12 @@ const FX_ISSET_FN = [
   "  if (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ceq $n }).Count -gt 0) { return $true }",
   "  if (@('HOME','PWD','USER','LOGNAME','PATH','SHELL','TERM','HOSTNAME') | Where-Object { $_ -ceq $n }) { return $true }",
   "  if ($n -ceq 'OLDPWD') { return [bool]$env:FAUXNIX_OLDPWD }",
-  "  return [bool](Get-ChildItem Env: | Where-Object { $_.Name -ceq $n } | Select-Object -First 1)",
+  // .NET enumeration with a case-sensitive compare: bash names are
+  // case-sensitive, the .NET getter is not, and the PS7 Env: provider view
+  // lags behind .NET removals (#297 fix).
+  "  $fx_net = [Environment]::GetEnvironmentVariables()",
+  "  foreach ($fx_k in @($fx_net.Keys)) { if ([string]$fx_k -ceq $n) { return $true } }",
+  "  return $false",
   '}',
 ].join('\n');
 

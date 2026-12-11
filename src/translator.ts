@@ -2878,8 +2878,13 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       "  if ($n -ceq 'TERM') { return 'xterm-256color' }",
       "  if ($n -ceq 'OLDPWD') { return $(if ($env:FAUXNIX_OLDPWD) { fx-posix([string]$env:FAUXNIX_OLDPWD) } else { $null }) }",
       "  if ($n -ceq 'HOSTNAME') { return [string]$env:COMPUTERNAME }",
-      '  $ev = Get-ChildItem Env: | Where-Object { $_.Name -ceq $n } | Select-Object -First 1',
-      '  if ($ev) { return [string]$ev.Value }',
+      // .NET read, not the Env: provider: on PS7 the provider view lags
+      // behind [Environment]::SetEnvironmentVariable removals (#297 fix),
+      // resurrecting unset names as set-but-empty. Enumerate keys with a
+      // case-sensitive compare: bash names are case-sensitive and the .NET
+      // getter itself is not.
+      '  $fx_net = [Environment]::GetEnvironmentVariables()',
+      '  foreach ($fx_k in @($fx_net.Keys)) { if ([string]$fx_k -ceq $n) { return [string]$fx_net[$fx_k] } }',
       '  return $null',
       '}',
     ],
@@ -3417,7 +3422,11 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  } else {',
       "    $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       '  }',
-      "  if ($rec['uns']) {",
+      // A name that was unset before the local must read unset after the
+      // restore: mark it so fx-scalar0's first check short-circuits and the
+      // PS7 Env: provider's stale view of the .NET removal cannot
+      // resurrect it as set-but-empty (#297 follow-up).
+      "  if ($rec['uns'] -or (-not $rec['has'])) {",
       "    $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  } else {',
       "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
