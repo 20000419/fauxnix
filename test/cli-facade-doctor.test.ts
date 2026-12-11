@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { collectDoctorReport } from '../src/doctor.js';
-import { runFacade } from '../src/facade.js';
+import { facadeVersionOption } from '../src/facade.js';
 import '../src/commands/install-all.js';
 
 const distEntry = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -44,7 +44,33 @@ describe('facade --version after leading flags (#259)', () => {
     }
   });
 
-  it('does not treat --version inside a -c script as an option', () => {
+  it('treats --version as an option only in the option area', () => {
+    expect(facadeVersionOption(['--version'])).toBe(true);
+    expect(facadeVersionOption(['-l', '--version'])).toBe(true);
+    expect(facadeVersionOption(['-i', '--version'])).toBe(true);
+    expect(facadeVersionOption(['--version', '-c', 'echo ok'])).toBe(true);
+    // script payload and trailing positionals are data, even as an exact token
+    expect(facadeVersionOption(['-c', 'echo --version'])).toBe(false);
+    expect(facadeVersionOption(['-c', 'echo', '--version'])).toBe(false);
+    expect(facadeVersionOption(['-c', '--version'])).toBe(false);
+    expect(facadeVersionOption(['-lc', '--version'])).toBe(false);
+  });
+
+  it('does not print the version banner for a -c payload or positional --version', () => {
+    for (const args of [
+      ['-c', 'echo --version'],
+      ['-c', 'echo', '--version'],
+      ['-c', '--version'],
+    ]) {
+      const r = cli(['facade', ...args]);
+      expect(r.stdout, args.join(' ')).not.toContain('GNU bash,');
+    }
+  });
+
+  // Execution needs Windows PowerShell. The previous assertion ran
+  // `facade -c echo ok` on every host and failed portable CI with exit 127
+  // (`SystemRoot` is not set).
+  it.skipIf(process.platform !== 'win32')('executes a -c script without treating it as --version', () => {
     const r = cli(['facade', '-c', 'echo ok']);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('ok');
