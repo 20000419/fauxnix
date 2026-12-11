@@ -54,6 +54,28 @@ function writeCountReadme(count: string): void {
   );
 }
 
+function installStubCommandList(count: number): void {
+  mkdirSync(join(fixture, 'dist'), { recursive: true });
+  const names = Array.from({ length: count }, (_, i) => ({ name: `cmd${i}` }));
+  writeFileSync(
+    join(fixture, 'dist', 'index.js'),
+    `const cmds = ${JSON.stringify(names)};
+if (process.argv.includes('list') && process.argv.includes('--json')) {
+  console.log(JSON.stringify(cmds));
+  process.exit(0);
+}
+process.exit(1);
+`,
+  );
+}
+
+function writeHero(commands: string, tests = '1,990'): void {
+  writeFileSync(
+    join(fixture, 'README.md'),
+    `This checkout is **v1.2.3**.\n**${commands} translated commands · ${tests} automated tests**\n`,
+  );
+}
+
 describe('release-check', () => {
   beforeEach(() => {
     fixture = mkdtempSync(join(tmpdir(), 'fauxnix-release-check-'));
@@ -167,11 +189,11 @@ describe('release-check', () => {
     expect(result.stderr).toContain('found v1.2.2, v1.2.3');
   });
 
-  it('requires the 109-command test-count sentence once vitest is present', () => {
+  it('requires the hero count sentence once vitest is present', () => {
     installStubVitest(['test/a.test.ts > one']);
     const result = runChecker();
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('README.md must advertise "109 translated commands · N automated tests"');
+    expect(result.stderr).toContain('README.md must advertise "N translated commands · M automated tests"');
   });
 
   it('skips the numeric test-count comparison when the oracle env is unset', () => {
@@ -203,5 +225,30 @@ describe('release-check', () => {
     const result = runCheckerEnv({ FAUXNIX_RELEASE_CHECK_TEST_COUNT: '1' });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('README.md advertises 1990 automated tests, vitest collects 3');
+  });
+
+  it('accepts a README command count that matches fauxnix list --json', () => {
+    writeHero('110');
+    installStubCommandList(110);
+    const result = runChecker();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('release check passed');
+  });
+
+  it('rejects a README command count that does not match fauxnix list --json', () => {
+    writeHero('109');
+    installStubCommandList(110);
+    const result = runChecker();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      'README.md advertises 109 translated commands, fauxnix list --json has 110',
+    );
+  });
+
+  it('requires the command-count sentence once dist/index.js is present', () => {
+    installStubCommandList(110);
+    const result = runChecker();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('README.md must advertise "N translated commands · M automated tests"');
   });
 });

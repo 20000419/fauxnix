@@ -705,7 +705,7 @@ Effects: `process`
 `.`, `:`, `[`, `[[`, `alias`, `awk`, `base64`, `curl`, `dig`, `dirs`, `egrep`, `eval`, `exit`, `false`, `find`, `history`, `host`, `ifconfig`, `ip`, `kill`, `less`, `man`, `md5sum`, `more`, `netstat`, `nl`, `nslookup`, `pgrep`, `ping`, `pkill`, `popd`, `pushd`, `read`, `sed`, `seq`, `set`, `sha1sum`, `sha256sum`, `shift`, `source`, `ss`, `sudo`, `tac`, `tar`, `test`, `true`, `wait`, `wget`, `xargs`, `yes`
 ## Campaign additions
 
-The tables above are the generated `CommandSpec` dump for this branch and still match `specsMarkdown()`. They describe **main**. Open PRs below are not merged. [#285](https://github.com/20000419/fauxnix/pull/285) and [#287](https://github.com/20000419/fauxnix/pull/287) also edit this file on their branches (the `grep -P` row, and the `export -f` / `unset -f` / `type -f` reasons). Those in-table edits stay on those branches. This appendix is the local record so the two copies do not contradict each other: do not read a campaign row as a `CommandSpec` that `fauxnix list --markdown` already emits.
+The tables above are the generated `CommandSpec` dump for this branch and still match `specsMarkdown()`. They describe **main**. The campaign items below have merged; remaining limits in each section are still accurate. The `grep -P` row and the `export -f` / `unset -f` / `type -f` reasons now also appear in the generated tables. This appendix is the local record of those landings: do not read a campaign row as a substitute for `fauxnix list --markdown`.
 
 ### `wait` (merged, [#272](https://github.com/20000419/fauxnix/pull/272))
 
@@ -720,9 +720,9 @@ Unspec'd. No options. Collects background jobs from `cmd &` ([#272](https://gith
 
 No job control (`jobs` / `fg` / `bg` / `%n`). `&` cannot terminate an `&&` / `||` list. Output redirects and stdin feeds on `&` fail loud. Unredirected background output is discarded.
 
-### `grep` `-P` ([#285](https://github.com/20000419/fauxnix/pull/285), not on main)
+### `grep` `-P` ([#285](https://github.com/20000419/fauxnix/pull/285), merged)
 
-#285 adds this row to the generated `grep` table on that branch:
+Merged in #285. The generated `grep` table includes this row:
 
 | Option | Value | Support |
 | --- | --- | --- |
@@ -734,19 +734,19 @@ Still fail-loud (named, not handed to .NET): `\K`; `(*SKIP)`, `(*FAIL)`, `(*PRUN
 
 `\d` `\w` `\s` and `\b` are ASCII. Possessive quantifiers become atomic groups. Zero-length `-o` matches are dropped. Variable-length lookbehind such as `(?<=a+)` is accepted here and rejected by the GNU grep this was compared with.
 
-### `awk` control flow and builtins ([#284](https://github.com/20000419/fauxnix/pull/284), [#288](https://github.com/20000419/fauxnix/pull/288), not on main)
+### `awk` control flow and builtins ([#284](https://github.com/20000419/fauxnix/pull/284), [#288](https://github.com/20000419/fauxnix/pull/288), merged)
 
-`awk` stays outside `CommandSpec`. On main, loops and the builtins below still throw at translate time.
+`awk` stays outside `CommandSpec`. Merged in #284 and #288.
 
 [#284](https://github.com/20000419/fauxnix/pull/284) adds `if` / `else` / `else if` (dangling `else` binds to the inner `if`), `while (cond) stmt`, C-style `for (init; cond; step)`, and `?:`. Still fail-loud in that PR: `break`, `continue`, `next`, `do-while`, `for (i in a)`, range patterns, `getline`, user functions. `++` / `--` on a partial numeric string (`"3abc"`) does not follow gawk's leading-number conversion.
 
 [#288](https://github.com/20000419/fauxnix/pull/288) is stacked on #284. It adds `sub`, `gsub`, `split`, `sprintf`, `index`, and `int`, and covers the existing `length` lowering. Still fail-loud: `sin`, `cos`, `getline`, `system`, `match`, `and`, `or`, and the rest of the unsupported-builtin list; `split`'s fourth `seps` argument; `a[i] =`, `delete`, `for (i in a)`, and `in`; `length(array)` (the array name used as a scalar fails loud). Arrays exist only so `split` can be read back. `sprintf` needs a string-literal format. `&` in a `sub` / `gsub` replacement is the matched text; `\1` stays two characters, not a backreference.
 
-### Shell functions ([#287](https://github.com/20000419/fauxnix/pull/287), not on main)
+### Shell functions ([#287](https://github.com/20000419/fauxnix/pull/287), merged)
 
-Not on main (the parser still says functions are not supported). #287 accepts `name() { …; }`, `function name { …; }`, `function name() { …; }`, including a space before `()` and a glued `{`. Calls are not hoisted. `$1` `$#` `$@` and `shift` use a pushed positional frame. Plain assignment is global. `local` is dynamic (it is implemented, not ignored) and restores the previous slot on return. `return` / `return N` leave the function (`return 256` → 0, `return -1` → 255). `return` outside a function exits 2 and the script continues.
+Merged in #287, which accepts `name() { …; }`, `function name { …; }`, `function name() { …; }`, including a space before `()` and a glued `{`. Calls are not hoisted. `$1` `$#` `$@` and `shift` use a pushed positional frame. Plain assignment is global. `local` is dynamic (it is implemented, not ignored) and restores the previous slot on return. `return` / `return N` leave the function (`return 256` → 0, `return -1` → 255). `return` outside a function exits 2 and the script continues.
 
-#287 changes these generated reasons on its branch. They stay unsupported. The reason text no longer claims functions do not exist:
+These generated reasons stay unsupported. The reason text no longer claims functions do not exist:
 
 | Option | Value | Support |
 | --- | --- | --- |
@@ -756,23 +756,23 @@ Not on main (the parser still says functions are not supported). #287 accepts `n
 
 Still fail-loud: subshell bodies `name() (…)` and `if` / `for` / `while` / `case` bodies; redirections on the definition; a definition in a pipeline or background; `local -n`, `local -a`, other `local` options, and `declare -g`; overriding a builtin (`echo`, `head`, …); a function call in a pipeline; `local` inside `$(…)` or a pipeline; names that are not an identifier plus an optional hyphen. A host restart drops function bodies. `$(…)` is still not a subshell, so recursive `$(fib)` must use `local` or it clobbers the caller.
 
-### `while read` pipeline ([#282](https://github.com/20000419/fauxnix/pull/282), not on main)
+### `while read` pipeline ([#282](https://github.com/20000419/fauxnix/pull/282), merged)
 
-`while` / `until` as their own commands are already on main. #282 accepts `while` as a non-first pipeline stage only when the test is a single `read` or `read -r` (`cat f | while read x; do …; done`, `read -r a b`). The failing EOF `read` does not replace the last body command's status.
+`while` / `until` as their own commands were already on main. Merged in #282, which accepts `while` as a non-first pipeline stage only when the test is a single `read` or `read -r` (`cat f | while read x; do …; done`, `read -r a b`). The failing EOF `read` does not replace the last body command's status.
 
 Still fail-loud: any other `while` test; `until` in a pipeline; `read` options other than `-r`; non-literal names; `IFS=` and any other custom IFS.
 
 Not a subshell: names assigned by the loop stay in the session. Bash leaves them unset. A line object with no trailing newline still runs the body; bash would not. A raw multi-line chunk with a partial tail (`printf 'one\ntwo'`) still skips the body for that tail.
 
-### C-style `for` ([#280](https://github.com/20000419/fauxnix/pull/280), not on main)
+### C-style `for` ([#280](https://github.com/20000419/fauxnix/pull/280), merged)
 
 `for ((init; cond; step)); do …; done` desugars to a PowerShell `for` whose clauses call `fx-arith`. An empty condition is true. `break` / `continue` stay inside the loop (`continue` runs the step; `break` skips it). `for name in words` is unchanged.
 
 Still unsupported: `break N` / `continue N`. `#` comments inside the `(( ))` header are not stripped. A non-numeric value bash would coerce to 0 is an error here instead of spinning. The `((expr))` arithmetic command is not this PR.
 
-### `case` `;&` and `;;&` ([#275](https://github.com/20000419/fauxnix/pull/275), not on main)
+### `case` `;&` and `;;&` ([#275](https://github.com/20000419/fauxnix/pull/275), merged)
 
-On main only `;;` is accepted; `;&` / `;;&` are a translate error.
+Merged in #275. `;;` was already accepted on main.
 
 | Terminator | Support |
 | --- | --- |
@@ -782,9 +782,9 @@ On main only `;;` is accepted; `;&` / `;;&` are a translate error.
 
 `;;`-only cases stay if/elseif. Fallthrough cases use flags, not a PowerShell loop, so `break` / `continue` still target the enclosing `for` / `while`. A lone `&` in an arm (`echo A & ;;`) stays a syntax error. The subject word is expanded once.
 
-### `${name[@]:offset:length}` ([#276](https://github.com/20000419/fauxnix/pull/276), not on main)
+### `${name[@]:offset:length}` ([#276](https://github.com/20000419/fauxnix/pull/276), merged)
 
-On main this form is rejected. Scalar `${name:offset:length}` and `${name[i]}` are unchanged.
+Merged in #276. Scalar `${name:offset:length}` and `${name[i]}` are unchanged.
 
 | Form | Support |
 | --- | --- |
@@ -796,7 +796,7 @@ On main this form is rejected. Scalar `${name:offset:length}` and `${name[i]}` a
 
 A negative offset counts from the end and is not clamped past index 0 (the result is empty). A negative length is an error only when the offset is in range: exit 1, zero words, and later `;` segments still run (bash aborts the non-interactive shell). Offset and length are not arithmetic expressions. Unquoted `${name[@]:offset:length}` is not IFS-split, same as `${name[@]}`.
 
-### `+=` ([#278](https://github.com/20000419/fauxnix/pull/278), not on main)
+### `+=` ([#278](https://github.com/20000419/fauxnix/pull/278), merged)
 
 | Form | Support |
 | --- | --- |
@@ -809,13 +809,13 @@ A negative offset counts from the end and is not clamped past index 0 (the resul
 
 Unquoted `$b` and globs inside `A+=(…)` are not IFS-split or pathname-expanded, same as `A=(…)` today. `A+='x y'` and `a+=$b` without parentheses are one string.
 
-### Glob operands and literal `ln` ([#283](https://github.com/20000419/fauxnix/pull/283), not on main)
+### Glob operands and literal `ln` ([#283](https://github.com/20000419/fauxnix/pull/283), merged)
 
 No new flags. Operands of `du`, `find`, `touch`, `chmod`, and `chown` go through the existing glob helper. Unquoted `*` / `?` expand. Quoted globs stay literal. An unmatched `*` / `?` is left as that literal name, and the command fails if the file is absent. `find` globs path operands only; an unquoted `-name` pattern is still expression text. An unquoted `[q]` class is not a glob. `chmod -R` stays unsupported in the table above. `chown` still cannot change the owner; missing operands and absent files match Git Bash's errors, and an existing file stays silent.
 
 `ln` operands are not shell-globbed. The link path is literal (`CreateHardLinkW` / `CreateSymbolicLinkW` after `GetFullPath`), so `FileSystem::` and `HKCU:` are not PowerShell providers and `[ ]` `*` `?` are not wildcards. `-s` is still a real symlink when the process may create one. A new name that contains `*` fails as an illegal NTFS name (Git Bash maps a literal `*` to U+F02A).
 
-### `fauxnix doctor --strict` ([#279](https://github.com/20000419/fauxnix/pull/279), not on main)
+### `fauxnix doctor --strict` ([#279](https://github.com/20000419/fauxnix/pull/279), merged)
 
 CLI verb, not a translated command. Default `fauxnix doctor` stays non-fatal for harness and facade warnings. `fauxnix check` failures already exit 1 with or without the flag. Unknown arguments exit 1 before the probe.
 
@@ -829,6 +829,6 @@ Still non-fatal under `--strict`: a harness that is simply not installed, a faca
 
 ### Also in this campaign (not new command flags)
 
-- [#286](https://github.com/20000419/fauxnix/pull/286) keeps a pipeline trailing newline through `cat` / `head` / `tail` / `nl` / `tac` and strips the native-stdin UTF-8 BOM. `grep` / `sed` / `awk` can still drop that newline. Not merged.
-- [#281](https://github.com/20000419/fauxnix/pull/281) adds `scripts/fetch-stub.mjs` and `scripts/benchmark-facade-parity.mjs`. Not a shell builtin. Not merged.
+- [#286](https://github.com/20000419/fauxnix/pull/286) keeps a pipeline trailing newline through `cat` / `head` / `tail` / `nl` / `tac` and strips the native-stdin UTF-8 BOM. `grep` / `sed` / `awk` can still drop that newline. Merged.
+- [#281](https://github.com/20000419/fauxnix/pull/281) adds `scripts/fetch-stub.mjs` and `scripts/benchmark-facade-parity.mjs`. Not a shell builtin. Merged.
 - [#277](https://github.com/20000419/fauxnix/pull/277) grew the differential corpus from 270 cases to 404. Tests only. The README figure is 404.

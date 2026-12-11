@@ -90,18 +90,50 @@ export function checkRelease(root = packageRoot, { requireTag = false } = {}) {
         `README.md prepares v${versionSentence[1]}, but package.json is ${version}`,
       );
     }
-    // The test-count comparison needs the dev dependency; fixture trees
-    // without it only validate the version sentence. The numeric equality
-    // check is opt-in: `vitest list` omits describe.skipIf suites, so the
-    // collected count is host-dependent (Linux skips the Windows runtime
-    // files; Windows Core vs Desktop and x64 vs ARM also differ). CI sets
-    // FAUXNIX_RELEASE_CHECK_TEST_COUNT=1 only on the oracle lane
-    // (windows-x64-desktop, Node 22.20.0). Other jobs still require the
-    // README sentence to exist and the version to match.
-    if (existsSync(resolve(root, 'node_modules/vitest/vitest.mjs'))) {
-      const countSentence = readme.match(/\*\*109 translated commands[^\d]*([\d,]+) automated tests/);
+    // Hero line: "**N translated commands · M automated tests**".
+    // N is checked against `fauxnix list --json` whenever dist/ exists
+    // (`npm ci` / prepare builds it). M still needs the vitest dev
+    // dependency; fixture trees without either only validate the version
+    // sentence. Do not hardcode N — the registry is the source of truth.
+    // The M numeric equality check is opt-in: `vitest list` omits
+    // describe.skipIf suites, so the collected count is host-dependent
+    // (Linux skips the Windows runtime files; Windows Core vs Desktop and
+    // x64 vs ARM also differ). CI sets FAUXNIX_RELEASE_CHECK_TEST_COUNT=1
+    // only on the oracle lane (windows-x64-desktop, Node 22.20.0). Other
+    // jobs still require the README sentence to exist and the version to
+    // match.
+    const countSentence = readme.match(/\*\*(\d+) translated commands[^\d]*([\d,]+) automated tests/);
+    const distEntry = resolve(root, 'dist/index.js');
+    if (existsSync(distEntry)) {
       if (!countSentence) {
-        problems.push('README.md must advertise "109 translated commands · N automated tests"');
+        problems.push('README.md must advertise "N translated commands · M automated tests"');
+      } else {
+        const listedCmds = spawnSync(
+          process.execPath,
+          [distEntry, 'list', '--json'],
+          { cwd: root, encoding: 'utf8', windowsHide: true },
+        );
+        if (listedCmds.error || listedCmds.status !== 0) {
+          problems.push(`could not count commands via fauxnix list --json: ${listedCmds.error?.message ?? listedCmds.stderr}`);
+        } else {
+          try {
+            const commands = JSON.parse(listedCmds.stdout);
+            const actualCmds = Array.isArray(commands) ? commands.length : NaN;
+            const advertisedCmds = Number(countSentence[1]);
+            if (!Number.isFinite(actualCmds) || advertisedCmds !== actualCmds) {
+              problems.push(
+                `README.md advertises ${advertisedCmds} translated commands, fauxnix list --json has ${actualCmds}`,
+              );
+            }
+          } catch (error) {
+            problems.push(`could not parse fauxnix list --json: ${error.message}`);
+          }
+        }
+      }
+    }
+    if (existsSync(resolve(root, 'node_modules/vitest/vitest.mjs'))) {
+      if (!countSentence) {
+        problems.push('README.md must advertise "N translated commands · M automated tests"');
       } else if (process.env.FAUXNIX_RELEASE_CHECK_TEST_COUNT === '1') {
         const listed = spawnSync(
           process.execPath,
@@ -112,7 +144,7 @@ export function checkRelease(root = packageRoot, { requireTag = false } = {}) {
           problems.push(`could not count tests via vitest list: ${listed.error?.message ?? listed.stderr}`);
         } else {
           const actual = listed.stdout.trim().split(/\r?\n/).filter(Boolean).length;
-          const advertised = Number(countSentence[1].replace(/,/g, ''));
+          const advertised = Number(countSentence[2].replace(/,/g, ''));
           if (advertised !== actual) {
             problems.push(
               `README.md advertises ${advertised} automated tests, vitest collects ${actual}`,
