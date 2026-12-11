@@ -753,9 +753,9 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
         }
       }
 
-      const pm = inner.match(/^([A-Za-z_][A-Za-z0-9_]*)(:?[-+?])(.*)$/);
+      const pm = inner.match(/^([A-Za-z_][A-Za-z0-9_]*)(:?[-+?=])(.*)$/);
       if (pm) {
-        const op = pm[2] as ':-' | ':+' | ':?' | '-' | '+' | '?';
+        const op = pm[2] as ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?' | '=';
         return {
           part: { kind: 'Var', name: pm[1], param: { op, word: pm[3] } },
           next: nextPos,

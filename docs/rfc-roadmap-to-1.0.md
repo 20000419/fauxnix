@@ -11,7 +11,7 @@ rule from CONTRIBUTING throughout.
 ## Where we are (v0.6.0, 2026-08-19)
 
 - **Surface**: ~106 translated commands + native passthrough; `if`/`for`
-  compound commands; `${name:-word}`/`:+`/`:?`, `${name#pat}`/`%`, `${#name}`, `${name[n]}`,
+  compound commands; `${name:-word}`/`:=`/`:+`/`:?`, `${name#pat}`/`%`, `${#name}`, `${name[n]}`,
   backticks, `command -v`, pipeline `read`, dotenv `source`; loud rejects for
   the rest (see README "Known deviations" — the honest list).
 - **Engine**: one resident powershell.exe per session (JSON-lines frames);
