@@ -299,13 +299,13 @@ describe('parser', () => {
     expect(() => parse('A+=(x)')).not.toThrow();
     expect(() => parse('echo ${X/#a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
     expect(() => parse('echo ${X/%a/b}')).toThrow(/\$\{name\/\/pat\/str\}/);
-    // ${A[@]:off:len} is fx-arrslice. ${A[0]:off:len} is an element substring.
-    // * slices and glued :- on @ stay rejected.
+    // ${A[@]:off:len} and ${A[*]:off:len} are fx-arrslice (#276, #301);
+    // ${A[0]:off:len} is an element substring (#303).
     const el = firstSimpleCommand(parse('echo ${A[0]:1:2}'));
     expect(el.args[0]).toEqual([
       { kind: 'Var', name: 'A', index: '0', slice: { offset: '1', length: '2' } },
     ]);
-    expect(() => parse('echo ${A[*]:1:2}')).toThrow(/\$\{name:offset:length\}/);
+    expect(() => parse('echo ${A[*]:1:2}')).not.toThrow();
     expect(() => parse('echo ${A[@]:-1}')).toThrow(/\$\{name:offset:length\}/);
   });
 
@@ -874,6 +874,23 @@ describe('translator', () => {
     expect(boot).not.toContain('exit $script:fx_exit');
   });
 
+  it('disables ShouldProcess on Env: provider mutations (#297)', () => {
+    const envMutation = /(Set-Item|Remove-Item) -LiteralPath (?:'Env:\\[^']*'|\('Env:\\?' \+ [^)]+\)|\$p)[^}\n]*/g;
+    const scripts = [
+      hostBootstrapScript(),
+      translateCommandList(parse('FOO=bar echo x'))[0].script,
+      translateCommandList(parse('unset FOO'))[0].body,
+      translateCommandList(parse('for i in a b; do echo $i; done'))[0].body,
+    ];
+    for (const script of scripts) {
+      const hits = script.match(envMutation) ?? [];
+      expect(hits.length).toBeGreaterThan(0);
+      for (const hit of hits) {
+        expect(hit).toContain('-Confirm:$false');
+      }
+    }
+  });
+
   it('omits unused wrapScript helpers on a body that calls none of them', () => {
     const s = wrapScript('x');
     expect(s).not.toContain('function fx-arrload');
@@ -1170,7 +1187,7 @@ describe('translator', () => {
     const leak = translateCommandList(parse('FOO=bar echo x'))[0].script;
     expect(leak).toContain('try {');
     expect(leak).toContain('finally {');
-    expect(leak).toMatch(/Remove-Item -LiteralPath 'Env:\\FOO'/);
+    expect(leak).toMatch(/Remove-Item -LiteralPath 'Env:\\FOO' -Confirm:\$false/);
     const both = translateCommandList(parse('A=1 B=$A echo x'))[0].script;
     const evalB = both.indexOf('$env:A');
     const applyA = both.indexOf('$env:A =');

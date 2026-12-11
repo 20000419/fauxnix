@@ -67,7 +67,7 @@ jobs:
           $lines | Set-Content dist-stub\SHA256SUMS -Encoding ascii
           Get-Content dist-stub\SHA256SUMS
 
-      - name: Smoke test x64 stub (routing round-trip)
+      - name: Smoke test x64 stub (routing round-trip + argv quoting)
         shell: pwsh
         run: |
           npm ci
@@ -79,6 +79,11 @@ jobs:
             ConvertTo-Json | Set-Content "$dir\fauxnix-launch.json"
           $out = & "$dir\bash.exe" -c 'echo stub-smoke-ok' | Select-Object -First 1
           if ($out -ne 'stub-smoke-ok') { Write-Error "stub smoke failed: $out"; exit 1 }
+          # argv quoting round-trip: embedded quotes, backslashes, $vars
+          $q = & "$dir\bash.exe" -c 'echo "a \"b\" c"; X=v; echo "got $X"; echo "trailing\\" | wc -c' 2>&1
+          $qText = ($q -join "`n").Trim()
+          $expect = "a `"b`" c`ngot v`n10"
+          if ($qText -ne $expect) { Write-Error "stub quoting smoke failed:`n$qText`nexpected:`n$expect"; exit 1 }
 
       # Build provenance: `gh attestation verify <exe> -R 20000419/fauxnix`
       # confirms these exact binaries were built by this workflow.
