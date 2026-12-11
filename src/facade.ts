@@ -177,6 +177,38 @@ async function runMarkerSession(session: FauxnixSession): Promise<number> {
 }
 
 /**
+ * `--version` is an option only when it appears in the option area.
+ * After `-c`/`-e` has taken its script operand, later exact `--version`
+ * tokens are data (bash: `bash -c echo --version` sets $0, it does not
+ * print the version banner). The script operand itself is also data, even
+ * when the token is exactly `--version` (#259).
+ *
+ * Unquoted `bash -c --version` is a GNU bash option-parse error (`--:
+ * invalid option`, exit 2). This predicate still treats that slot as the
+ * script payload, which matches the #259 comment and `bash -c -- --version`.
+ */
+export function facadeVersionOption(argv: string[]): boolean {
+  let wantScript = false;
+  let sawScript = false;
+  for (const token of argv) {
+    if (sawScript) return false;
+    if (token === '--') return false;
+    if (token === '--version') return !wantScript;
+    if (token.startsWith('-') && token.length > 1 && !token.startsWith('--')) {
+      for (const ch of token.slice(1)) {
+        if (ch === 'c' || ch === 'e') wantScript = true;
+      }
+      continue;
+    }
+    if (wantScript) {
+      sawScript = true;
+      continue;
+    }
+  }
+  return false;
+}
+
+/**
  * bash argv contract: options may combine and may appear between -c and the
  * command string. Observed from Claude Code: `bash -c env`, `bash -lc '...'`,
  * `bash -c -l '<script>'`. Returns null when argv is not a -c invocation.
@@ -213,10 +245,10 @@ export async function runFacade(argv: string[]): Promise<number> {
   installSessionExitCleanup();
   const session = new FauxnixSession();
   try {
-    // GNU bash answers --version wherever it appears among the options
-    // (`bash -l --version`), not only as argv[0] (#259). Exact element match:
-    // a script operand containing the text is data, not an option.
-    if (argv.some((a) => a === '--version')) {
+    // GNU bash answers --version among the options (`bash -l --version`),
+    // not only as argv[0] (#259). A -c script or trailing positional that
+    // happens to be the exact token is data, not an option.
+    if (facadeVersionOption(argv)) {
       process.stdout.write(VERSION_LINE);
       return 0;
     }

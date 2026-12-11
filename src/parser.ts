@@ -644,9 +644,10 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
       if (rest === '') {
         return { part: { kind: 'Var', name: nm, index }, next: nextPos };
       }
-      // ${name[@]:offset} / ${name[@]:offset:length}. `+` / `-` glued to the colon
-      // are :+ / :-. Bash requires a space before a signed offset.
-      if (index === '@' && rest.startsWith(':')) {
+      // ${name[@]:offset} / ${name[@]:offset:length}, and the same forms with *.
+      // `+` / `-` glued to the colon are :+ / :-. Bash requires a space before
+      // a signed offset.
+      if ((index === '@' || index === '*') && rest.startsWith(':')) {
         const after = rest.slice(1);
         let t = 0;
         while (t < after.length && (after[t] === ' ' || after[t] === '\t')) t++;
@@ -657,9 +658,56 @@ function readDollar(input: string, i: number): { part: WordPart; next: number } 
         if (!paramLead && lead !== '') {
           const sl = parseSliceSpec(after);
           if (sl) {
-            return { part: { kind: 'Var', name: nm, index: '@', slice: sl }, next: nextPos };
+            return { part: { kind: 'Var', name: nm, index, slice: sl }, next: nextPos };
           }
         }
+      }
+      // ${name[i]:offset:length}, ${name[i]:-word} / :+ / :? / - / + / ?, and
+      // ${name[i]/pat/str} — same operators already implemented on scalars.
+      // ${name[i]:=word}, ${name[i]#pat}, and ${name[i]##pat} stay rejected.
+      if (index !== '@' && index !== '*') {
+        if (rest.startsWith('/#') || rest.startsWith('/%')) {
+          throw new FauxnixParseError(
+            'fauxnix: ${name/#pat/str} and ${name/%pat/str} are not supported; use ${name//pat/str} instead',
+          );
+        }
+        if (rest.startsWith('/')) {
+          const global = rest.startsWith('//');
+          const body = rest.slice(global ? 2 : 1);
+          const slash = body.indexOf('/');
+          const pat = slash === -1 ? body : body.slice(0, slash);
+          const repl = slash === -1 ? '' : body.slice(slash + 1);
+          return {
+            part: { kind: 'Var', name: nm, index, replace: { global, pat, repl } },
+            next: nextPos,
+          };
+        }
+        if (rest.startsWith(':')) {
+          const after = rest.slice(1);
+          let t = 0;
+          while (t < after.length && (after[t] === ' ' || after[t] === '\t')) t++;
+          const lead = t < after.length ? after[t] : '';
+          const hadSpace = t > 0;
+          const paramLead =
+            lead === '+' || lead === '?' || lead === '=' || (lead === '-' && !hadSpace);
+          if (!paramLead && lead !== '') {
+            const sl = parseSliceSpec(after);
+            if (sl) {
+              return { part: { kind: 'Var', name: nm, index, slice: sl }, next: nextPos };
+            }
+          }
+        }
+        const pm = rest.match(/^(:?[-+?])(.*)$/);
+        if (pm) {
+          const op = pm[1] as ':-' | ':+' | ':?' | '-' | '+' | '?';
+          return {
+            part: { kind: 'Var', name: nm, index, param: { op, word: pm[2] } },
+            next: nextPos,
+          };
+        }
+        throw new FauxnixParseError(
+          'fauxnix: this ${name[i]…} operator is not supported; ${name[i]:offset:length}, ${name[i]:-word}, and ${name[i]/pat/str} are',
+        );
       }
       throw new FauxnixParseError(
         'fauxnix: ${name[@]:offset:length} subarray slice is not supported; use ${name:offset:length} on a scalar or ${name[i]} per element',

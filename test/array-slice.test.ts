@@ -24,6 +24,15 @@ describe('${name[@]:offset:length} parsing', () => {
         parts: [{ kind: 'Var', name: 'a', index: '@', slice: { offset: '0', length: '1' } }],
       },
     ]);
+    expect(firstArgs('echo ${a[*]:1:2}')[0]).toEqual([
+      { kind: 'Var', name: 'a', index: '*', slice: { offset: '1', length: '2' } },
+    ]);
+    expect(firstArgs('echo "${a[*]:0:1}"')[0]).toEqual([
+      {
+        kind: 'DoubleQuoted',
+        parts: [{ kind: 'Var', name: 'a', index: '*', slice: { offset: '0', length: '1' } }],
+      },
+    ]);
   });
 
   it('parses omitted length, a spaced negative offset, variables, and interior spaces', () => {
@@ -55,9 +64,8 @@ describe('${name[@]:offset:length} parsing', () => {
     expect(firstArgs('echo ${a[1]}')[0]).toEqual([{ kind: 'Var', name: 'a', index: '1' }]);
   });
 
-  it('still rejects * slices, element slices, glued :- , and arithmetic offsets', () => {
-    expect(() => parseCommand('echo ${a[*]:1:2}')).toThrow(/subarray slice is not supported/);
-    expect(() => parseCommand('echo ${a[0]:1:2}')).toThrow(/subarray slice is not supported/);
+  it('still rejects glued :- , and arithmetic offsets', () => {
+    expect(() => parseCommand('echo ${a[0]:-2}')).not.toThrow(); // element :- default (#303)
     // ${a[@]:-2} is the :- operator, not a negative offset (bash needs a space)
     expect(() => parseCommand('echo ${a[@]:-2}')).toThrow(/subarray slice is not supported/);
     expect(() => parseCommand('echo ${a[@]:1+1}')).toThrow(/subarray slice is not supported/);
@@ -76,6 +84,9 @@ describe('${name[@]:offset:length} translation', () => {
       "fx-arrslice 'a' (fx-scalar0 'n') (fx-scalar0 'm')",
     );
     expect(bodyOf('echo "${a[@]:$n}"')).toContain("fx-arrslice 'a' (fx-scalar0 'n') $null");
+    expect(bodyOf('echo "${a[*]:1:2}"')).toContain("fx-arrslice 'a' '1' '2'");
+    expect(bodyOf('echo "${a[*]:1:2}"')).toContain('fx-ifs1');
+    expect(bodyOf('echo ${a[*]:0:1}')).toContain("fx-arrslice 'a' '0' '1'");
   });
 
   it('keeps a prefixed @ slice on the splat path', () => {
@@ -90,6 +101,19 @@ describe('${name[@]:offset:length} translation', () => {
     expect(body).toContain("fx-arrslice 'a' '1' '2'");
     expect(body).toContain('fx-ifs1');
     expect(body).not.toContain('fx-arrload');
+  });
+
+  it('joins a quoted * slice and splats an unquoted * slice', () => {
+    const quoted = bodyOf('echo "${a[*]:1:2}"');
+    expect(quoted).toContain("fx-arrslice 'a' '1' '2'");
+    expect(quoted).toContain('fx-ifs1');
+    // Unquoted * is a splat, like @ — load via fx-arrslice, not the scalar join.
+    const unquoted = bodyOf('echo ${a[*]:1:2}');
+    expect(unquoted).toContain("fx-arrslice 'a' '1' '2'");
+    const assign = bodyOf('b="${a[*]:1:2}"');
+    expect(assign).toContain("fx-arrslice 'a' '1' '2'");
+    expect(assign).toContain('fx-ifs1');
+    expect(assign).not.toContain('fx-arrload');
   });
 
   it('does not route scalar ${v:offset:length} or ${a[i]} through fx-arrslice', () => {

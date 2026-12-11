@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { awkTextCases, parityFiles, sortTextCases } from './awk-sort-parity.fixtures.js';
 import { canRunOracle, normalizeNewlines, resolveGitBash, runCorpus } from './differential/run.js';
 
-// Keep the established 270-case identity corpus untouched. These supplementary
+// Keep the established 404-case identity corpus untouched. These supplementary
 // checks independently verify every new golden expectation against Git Bash.
 describe.skipIf(!canRunOracle())('awk/sort supplementary GNU oracle', () => {
   it('matches the golden text and GNU reference for every new supported case', async () => {
