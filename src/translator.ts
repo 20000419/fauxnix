@@ -1214,7 +1214,7 @@ export function wrapTempEnv(
   for (const u of unsets) {
     const uq = u.replace(/'/g, "''");
     lines.push(
-      '  Remove-Item -LiteralPath ' + psStr('Env:\\' + u) + ' -ErrorAction SilentlyContinue',
+      '  Remove-Item -LiteralPath ' + psStr('Env:\\' + u) + ' -Confirm:$false -ErrorAction SilentlyContinue',
     );
     lines.push('  fx-arrdrop ' + psStr(u));
     // `env -u NAME` must hide NAME from fx-envget / fx-isset for the
@@ -1324,13 +1324,13 @@ export function wrapTempEnv(
           psStr(n) +
           ']) { Remove-Item -LiteralPath ' +
           p +
-          ' -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
+          ' -Confirm:$false -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
           p +
           ' -Value ' +
           save +
           '[' +
           psStr(n) +
-          '] } }',
+          '] -Confirm:$false } }',
       );
     } else {
       lines.push(
@@ -1340,13 +1340,13 @@ export function wrapTempEnv(
           psStr(n) +
           ']) { Remove-Item -LiteralPath ' +
           p +
-          ' -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
+          ' -Confirm:$false -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
           p +
           ' -Value ' +
           save +
           '[' +
           psStr(n) +
-          '] }',
+          '] -Confirm:$false }',
       );
     }
     const restoreArr = 'fx-arrpackset ' + psStr(n) + ' ' + arrSave + '[' + psStr(n) + ']';
@@ -1623,7 +1623,7 @@ function translateFor(cmd: ForCommand, translation: TranslationContext): string 
   const lines = [
     '$fx_for = ' + argListExpr(cmd.words),
     'foreach ($fx_it in @($fx_for)) {',
-    "  Set-Item -LiteralPath ('Env:\\' + '" + n + "') -Value ([string]$fx_it)",
+    "  Set-Item -LiteralPath ('Env:\\' + '" + n + "') -Value ([string]$fx_it) -Confirm:$false",
     "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne '" +
       n +
       "' }) + '" +
@@ -1833,7 +1833,7 @@ function translateWhileReadPipe(cmd: WhileCommand, translation: TranslationConte
     "    $fxwr_v = ''",
     '    if ($fxwr_ri -lt $fxwr_vals.Count) { $fxwr_v = [string]$fxwr_vals[$fxwr_ri] }',
     '    $fxwr_ri = $fxwr_ri + 1',
-    "    Set-Item -LiteralPath ('Env:\\' + $fxwr_n) -Value $fxwr_v",
+    "    Set-Item -LiteralPath ('Env:\\' + $fxwr_n) -Value $fxwr_v -Confirm:$false",
     "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fxwr_n }) + $fxwr_n) -join ';')",
     "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fxwr_n }) -join ';')",
     '    fx-arrdrop $fxwr_n',
@@ -2844,7 +2844,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       "    $env:FAUXNIX_ARRS = ((@($env:FAUXNIX_ARRS -split [string][char]10 | Where-Object { $_ -ne '' }) + ($n + [string][char]61 + ($encs -join [string][char]30))) -join [string][char]10)",
       '  }',
       "  $fx_0 = $(if ($vals.Count -gt 0) { [string]$vals[0] } else { '' })",
-      '  Set-Item -LiteralPath (\'Env:\\\' + $n) -Value $fx_0',
+      '  Set-Item -LiteralPath (\'Env:\\\' + $n) -Value $fx_0 -Confirm:$false',
       "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       '  $fx_sv = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair } }',
@@ -2855,7 +2855,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-arrclr($n) {',
       '  $n = [string]$n',
       '  fx-arrdrop $n',
-      "  Remove-Item -LiteralPath ('Env:\\' + $n) -ErrorAction SilentlyContinue",
+      "  Remove-Item -LiteralPath ('Env:\\' + $n) -Confirm:$false -ErrorAction SilentlyContinue",
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  $fx_sv = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair } }; $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
@@ -3193,7 +3193,10 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-varset($n, $v) {',
       '  $n = [string]$n',
       '  $v = [string]$v',
-      "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $v",
+      // PowerShell 7's Env: provider implements ShouldProcess. Under
+      // -NonInteractive a confirm prompt becomes a terminating
+      // "Read and Prompt functionality is not available." (#297)
+      "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $v -Confirm:$false",
       '  fx-arrdrop $n',
       "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
@@ -3210,7 +3213,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
     'fx-varunset': [
       'function fx-varunset($n) {',
       '  $n = [string]$n',
-      "  Remove-Item -LiteralPath ('Env:\\' + $n) -ErrorAction SilentlyContinue",
+      "  Remove-Item -LiteralPath ('Env:\\' + $n) -Confirm:$false -ErrorAction SilentlyContinue",
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  fx-arrdrop $n',
@@ -3227,8 +3230,8 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-varrestore($rec) {',
       "  $n = [string]$rec['n']",
       "  $p = 'Env:\\' + $n",
-      "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) }",
-      '  else { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }',
+      "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) -Confirm:$false }",
+      '  else { Remove-Item -LiteralPath $p -Confirm:$false -ErrorAction SilentlyContinue }',
       "  if ($rec['exp']) {",
       "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  } else {',
@@ -3276,7 +3279,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    $rest = $stack.Substring($nl + 1)',
       '  }',
       "  if ($rest -eq '') {",
-      "    Remove-Item -LiteralPath 'Env:\\FAUXNIX_POS_STACK' -ErrorAction SilentlyContinue",
+      "    Remove-Item -LiteralPath 'Env:\\FAUXNIX_POS_STACK' -Confirm:$false -ErrorAction SilentlyContinue",
       '  } else {',
       '    $env:FAUXNIX_POS_STACK = $rest',
       '  }',
@@ -3553,9 +3556,9 @@ while ($true) {
         $fx_en = [string]$fx_p.Name
         $fx_ev = [string]$fx_p.Value
         if ($fx_ev -eq '') {
-          Remove-Item -LiteralPath ('Env:\\' + $fx_en) -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath ('Env:\\' + $fx_en) -Confirm:$false -ErrorAction SilentlyContinue
         } else {
-          Set-Item -LiteralPath ('Env:\\' + $fx_en) -Value $fx_ev
+          Set-Item -LiteralPath ('Env:\\' + $fx_en) -Value $fx_ev -Confirm:$false
         }
       }
     }
