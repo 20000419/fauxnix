@@ -927,6 +927,7 @@ export function translateSimple(
   position: PipelineCtx['position'],
   hasStdin: boolean,
   translation: TranslationContext = EXECUTE_TRANSLATION,
+  options?: { skipFunctions?: boolean },
 ): string {
   const nativeTerm =
     "(-not $script:fx_csub -and (($MyInvocation.MyCommand.Name -eq '') -or " +
@@ -1052,29 +1053,42 @@ export function translateSimple(
           '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
           (hasStdin ? '($input | ' + invoke + ')' : invoke),
         ].join('\n');
-        body = wrapFunctionDispatch(nameLit, cmd.args, inner, hasStdin);
+        // `command NAME` must suppress function lookup (bash / POSIX).
+        body = options?.skipFunctions
+          ? inner
+          : wrapFunctionDispatch(nameLit, cmd.args, inner, hasStdin);
       }
     }
   } else {
     // dynamic command name — evaluate it, then prefer a bash function
+    // unless `command` asked us to skip functions.
     const nameExpr = exprOfWord(cmd.name);
     const invoke = 'fx-native $fx_dn $fx_na ' + nativeTerm;
-    const fnCall = hasStdin
-      ? '$fx_in = @($input); if ($fx_in.Count -gt 0) { [Console]::Error.WriteLine(' +
-        psStr(
-          'fauxnix: function calls in a pipeline are not supported yet; call the function as its own command instead',
-        ) +
-        '); $script:fx_exit = 1 } else { fx-fncall $global:fx_fnmap[$fx_dn] $fx_na }'
-      : 'fx-fncall $global:fx_fnmap[$fx_dn] $fx_na';
-    body = [
-      '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
-      '$fx_dn = [string](' + nameExpr + ')',
-      'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_dn)) {',
-      '  ' + fnCall,
-      '} else {',
-      '  ' + (hasStdin ? '($input | ' + invoke + ')' : invoke),
-      '}',
-    ].join('\n');
+    const nativeDyn = hasStdin ? '($input | ' + invoke + ')' : invoke;
+    if (options?.skipFunctions) {
+      body = [
+        '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
+        '$fx_dn = [string](' + nameExpr + ')',
+        nativeDyn,
+      ].join('\n');
+    } else {
+      const fnCall = hasStdin
+        ? '$fx_in = @($input); if ($fx_in.Count -gt 0) { [Console]::Error.WriteLine(' +
+          psStr(
+            'fauxnix: function calls in a pipeline are not supported yet; call the function as its own command instead',
+          ) +
+          '); $script:fx_exit = 1 } else { fx-fncall $global:fx_fnmap[$fx_dn] $fx_na }'
+        : 'fx-fncall $global:fx_fnmap[$fx_dn] $fx_na';
+      body = [
+        '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
+        '$fx_dn = [string](' + nameExpr + ')',
+        'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_dn)) {',
+        '  ' + fnCall,
+        '} else {',
+        '  ' + nativeDyn,
+        '}',
+      ].join('\n');
+    }
   }
 
   // `VAR=value cmd` is command-scoped. Values are captured in the
