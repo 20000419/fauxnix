@@ -277,17 +277,20 @@ export function varExtraOf(p: WordPart): {
   replace?: { global: boolean; pat: string; repl: string };
   slice?: { offset: string; length?: string };
   strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
+  casemap?: { all: boolean; upper: boolean };
 } | undefined {
   if (p.kind !== 'Var') return undefined;
-  if (!p.replace && !p.slice && !p.strip) return undefined;
+  if (!p.replace && !p.slice && !p.strip && !p.casemap) return undefined;
   const extra: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
     strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
+    casemap?: { all: boolean; upper: boolean };
   } = {};
   if (p.replace) extra.replace = p.replace;
   if (p.slice) extra.slice = p.slice;
   if (p.strip) extra.strip = p.strip;
+  if (p.casemap) extra.casemap = p.casemap;
   return extra;
 }
 
@@ -301,6 +304,7 @@ export function varExpr(
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
     strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
+    casemap?: { all: boolean; upper: boolean };
   },
 ): string {
   if (extra && extra.strip) {
@@ -314,6 +318,18 @@ export function varExpr(
       (st.side === 'suffix' ? '$true' : '$false') +
       ' ' +
       (st.greedy ? '$true' : '$false') +
+      ')'
+    );
+  }
+  if (extra && extra.casemap) {
+    const c = extra.casemap;
+    return (
+      '(fx-casemap (fx-scalar0 ' +
+      psStr(name) +
+      ') ' +
+      (c.all ? '$true' : '$false') +
+      ' ' +
+      (c.upper ? '$true' : '$false') +
       ')'
     );
   }
@@ -2548,6 +2564,7 @@ const WRAP_HELPER_ORDER = [
   'fx-casematch',
   'fx-subst',
   'fx-strip',
+  'fx-casemap',
   'fx-slice',
   'fx-winargv',
   'fx-cmdargv',
@@ -2589,6 +2606,7 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-casematch': [],
   'fx-subst': [],
   'fx-strip': [],
+  'fx-casemap': [],
   'fx-slice': [],
   'fx-winargv': [],
   'fx-cmdargv': ['fx-winargv'],
@@ -3063,6 +3081,20 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  if ($suffix) { return $s.Substring(0, $m.Index) }',
       '  return $s.Substring($m.Index + $m.Length)',
       '}',
+    ],
+    'fx-casemap': [
+      'function fx-casemap($s, $all, $upper) {',
+      '  if ($null -eq $s) { return \'\' }',
+      '  $s = [string]$s',
+      '  if ($s.Length -eq 0) { return $s }',
+      '  if ($all) {',
+      '    if ($upper) { return $s.ToUpperInvariant() }',
+      '    return $s.ToLowerInvariant()',
+      '  }',
+      '  $h = $s.Substring(0, 1)',
+      '  $t = $(if ($s.Length -gt 1) { $s.Substring(1) } else { \'\' })',
+      '  if ($upper) { return $h.ToUpperInvariant() + $t }',
+      '  return $h.ToLowerInvariant() + $t',      '}',
     ],
     'fx-arrslice': [
       'function fx-arrslice($n, $off, $len) {',
