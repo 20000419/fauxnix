@@ -15,7 +15,7 @@ back output that looks like GNU/Linux: `ls -l` columns, bash-style error message
 codes, UTF-8/GBK handled automatically.
 
 One-command install for **Claude Code · Codex · OpenCode · Kimi Code · Qwen Code**, plus any MCP
-client. **110 translated commands · 2,083 automated tests · 404-case Git Bash differential
+client. **110 translated commands · 2,084 automated tests · 404-case Git Bash differential
 corpus plus 41 supplementary checks · zero LLM calls at runtime.**
 
 This checkout is **v2.3.0**. See [migration and release notes](docs/releases/v2.0.0.md)
