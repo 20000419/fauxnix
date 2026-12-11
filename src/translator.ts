@@ -210,33 +210,54 @@ function paramWordExpr(word: string): string {
   return psStr(word);
 }
 
-/** `${name:-word}` and friends using case-exact fx-scalar0. */
+/** `${name:-word}` and friends using case-exact fx-scalar0.
+ * `${name:=word}` / `${name=word}` also bind via emitScalarBind, same as NAME=value
+ * (local frames are restored on function return, as with a plain assignment).
+ */
 export function paramExpr(
   name: string,
-  op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?',
+  op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?' | '=',
   word: string,
+  get?: string,
+  label?: string,
 ): string {
   const alt = paramWordExpr(word);
-  const get = '(fx-scalar0 ' + psStr(name) + ')';
+  const source = get ?? '(fx-scalar0 ' + psStr(name) + ')';
+  const shown = label ?? name;
   const empty = '($null -eq $fx_pv -or [string]$fx_pv -eq \'\')';
   const unset = '($null -eq $fx_pv)';
   if (op === ':-') {
-    return '$( $fx_pv = ' + get + '; if (' + empty + ') { ' + alt + ' } else { $fx_pv } )';
+    return '$( $fx_pv = ' + source + '; if (' + empty + ') { ' + alt + ' } else { $fx_pv } )';
   }
   if (op === '-') {
-    return '$( $fx_pv = ' + get + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
+    return '$( $fx_pv = ' + source + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
+  }
+  if (op === ':=' || op === '=') {
+    const cond = op === ':=' ? empty : unset;
+    const bind = emitScalarBind(name, '$fx_nv').join('; ');
+    return (
+      '$( $fx_pv = ' +
+      source +
+      '; if (' +
+      cond +
+      ') { $fx_nv = ' +
+      alt +
+      '; ' +
+      bind +
+      '; $fx_nv } else { $fx_pv } )'
+    );
   }
   if (op === ':+') {
-    return '$( $fx_pv = ' + get + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
+    return '$( $fx_pv = ' + source + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
   }
   if (op === '+') {
-    return '$( $fx_pv = ' + get + '; if (' + unset + ') { \'\' } else { ' + alt + ' } )';
+    return '$( $fx_pv = ' + source + '; if (' + unset + ') { \'\' } else { ' + alt + ' } )';
   }
-  const msg = word === '' ? name + ': parameter null or not set' : name + ': ' + word;
+  const msg = word === '' ? shown + ': parameter null or not set' : shown + ': ' + word;
   const cond = op === ':?' ? empty : unset;
   return (
     '$( $fx_pv = ' +
-    get +
+    source +
     '; if (' +
     cond +
     ') { [Console]::Error.WriteLine(' +
@@ -255,17 +276,20 @@ function sliceArgExpr(s: string): string {
 export function varExtraOf(p: WordPart): {
   replace?: { global: boolean; pat: string; repl: string };
   slice?: { offset: string; length?: string };
+  strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
   casemap?: { all: boolean; upper: boolean };
 } | undefined {
   if (p.kind !== 'Var') return undefined;
-  if (!p.replace && !p.slice && !p.casemap) return undefined;
+  if (!p.replace && !p.slice && !p.strip && !p.casemap) return undefined;
   const extra: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
+    strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
     casemap?: { all: boolean; upper: boolean };
   } = {};
   if (p.replace) extra.replace = p.replace;
   if (p.slice) extra.slice = p.slice;
+  if (p.strip) extra.strip = p.strip;
   if (p.casemap) extra.casemap = p.casemap;
   return extra;
 }
@@ -274,14 +298,29 @@ export function varExtraOf(p: WordPart): {
 export function varExpr(
   name: string,
   index?: string,
-  param?: { op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?'; word: string },
+  param?: { op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?' | '='; word: string },
   length = false,
   extra?: {
     replace?: { global: boolean; pat: string; repl: string };
     slice?: { offset: string; length?: string };
+    strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
     casemap?: { all: boolean; upper: boolean };
   },
 ): string {
+  if (extra && extra.strip) {
+    const st = extra.strip;
+    return (
+      '(fx-strip (fx-scalar0 ' +
+      psStr(name) +
+      ') ' +
+      psStr(st.pat) +
+      ' ' +
+      (st.side === 'suffix' ? '$true' : '$false') +
+      ' ' +
+      (st.greedy ? '$true' : '$false') +
+      ')'
+    );
+  }
   if (extra && extra.casemap) {
     const c = extra.casemap;
     return (
@@ -296,10 +335,14 @@ export function varExpr(
   }
   if (extra && extra.replace) {
     const r = extra.replace;
+    const src =
+      index !== undefined && index !== '@' && index !== '*'
+        ? '(fx-subget ' + psStr(name) + ' ' + psStr(index) + ')'
+        : '(fx-scalar0 ' + psStr(name) + ')';
     return (
-      '(fx-subst (fx-scalar0 ' +
-      psStr(name) +
-      ') ' +
+      '(fx-subst ' +
+      src +
+      ' ' +
       psStr(r.pat) +
       ' ' +
       psStr(r.repl) +
@@ -311,14 +354,31 @@ export function varExpr(
   if (extra && extra.slice) {
     const off = sliceArgExpr(extra.slice.offset);
     const len = extra.slice.length !== undefined ? sliceArgExpr(extra.slice.length) : '$null';
-    // Scalar context (assignment, mixed word): join like ${name[@]} via fx-ifs1.
-    // Argv splats go through splatSpec → fx-arrslice instead of this string.
-    if (index === '@') {
+    // Scalar / quoted-* context: join via fx-ifs1 (bash "${name[*]:…}" and
+    // assignments). Argv splats (${name[@]} / unquoted ${name[*]}) go through
+    // splatSpec → fx-arrslice instead of this string.
+    if (index === '@' || index === '*') {
       return '((@(fx-arrslice ' + psStr(name) + ' ' + off + ' ' + len + ') -join (fx-ifs1)))';
+    }
+    if (index !== undefined && index !== '*') {
+      return '(fx-slice (fx-subget ' + psStr(name) + ' ' + psStr(index) + ') ' + off + ' ' + len + ')';
     }
     return '(fx-slice (fx-scalar0 ' + psStr(name) + ') ' + off + ' ' + len + ')';
   }
-  if (param) return paramExpr(name, param.op, param.word);
+  if (param) {
+    if (index !== undefined && index !== '@' && index !== '*') {
+      // Unset-aware read: the non-colon operators (- + ?) must see an
+      // out-of-range element as $null (unset), not ''.
+      return paramExpr(
+        name,
+        param.op,
+        param.word,
+        '(fx-subgetu ' + psStr(name) + ' ' + psStr(index) + ')',
+        name + '[' + index + ']',
+      );
+    }
+    return paramExpr(name, param.op, param.word);
+  }
   if (length) {
     if (index === '@' || index === '*') {
       return '@(fx-arrload ' + psStr(name) + ').Count';
@@ -723,7 +783,8 @@ function wordPartsForSplat(w: Word): { part: WordPart; quoted: boolean }[] {
 /**
  * `${name[@]}` / `"pre${name[@]}post"` — one argv per element.
  * `${name[@]:offset:length}` splats the same way, loaded via fx-arrslice.
- * Unquoted `${name[*]}` also splats (bash); quoted `"${name[*]}"` stays one join.
+ * Unquoted `${name[*]}` / `${name[*]:offset:length}` also splat (bash);
+ * quoted `"${name[*]}"` / `"${name[*]:offset:length}"` stay one IFS join.
  * `$@` / unquoted `$*` splat like `${arr[@]}`; quoted `"$@"` still splats.
  */
 export function splatSpec(w: Word): {
@@ -943,6 +1004,7 @@ export function translateSimple(
   position: PipelineCtx['position'],
   hasStdin: boolean,
   translation: TranslationContext = EXECUTE_TRANSLATION,
+  options?: { skipFunctions?: boolean },
 ): string {
   const nativeTerm =
     "(-not $script:fx_csub -and (($MyInvocation.MyCommand.Name -eq '') -or " +
@@ -1068,29 +1130,42 @@ export function translateSimple(
           '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
           (hasStdin ? '($input | ' + invoke + ')' : invoke),
         ].join('\n');
-        body = wrapFunctionDispatch(nameLit, cmd.args, inner, hasStdin);
+        // `command NAME` must suppress function lookup (bash / POSIX).
+        body = options?.skipFunctions
+          ? inner
+          : wrapFunctionDispatch(nameLit, cmd.args, inner, hasStdin);
       }
     }
   } else {
     // dynamic command name — evaluate it, then prefer a bash function
+    // unless `command` asked us to skip functions.
     const nameExpr = exprOfWord(cmd.name);
     const invoke = 'fx-native $fx_dn $fx_na ' + nativeTerm;
-    const fnCall = hasStdin
-      ? '$fx_in = @($input); if ($fx_in.Count -gt 0) { [Console]::Error.WriteLine(' +
-        psStr(
-          'fauxnix: function calls in a pipeline are not supported yet; call the function as its own command instead',
-        ) +
-        '); $script:fx_exit = 1 } else { fx-fncall $global:fx_fnmap[$fx_dn] $fx_na }'
-      : 'fx-fncall $global:fx_fnmap[$fx_dn] $fx_na';
-    body = [
-      '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
-      '$fx_dn = [string](' + nameExpr + ')',
-      'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_dn)) {',
-      '  ' + fnCall,
-      '} else {',
-      '  ' + (hasStdin ? '($input | ' + invoke + ')' : invoke),
-      '}',
-    ].join('\n');
+    const nativeDyn = hasStdin ? '($input | ' + invoke + ')' : invoke;
+    if (options?.skipFunctions) {
+      body = [
+        '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
+        '$fx_dn = [string](' + nameExpr + ')',
+        nativeDyn,
+      ].join('\n');
+    } else {
+      const fnCall = hasStdin
+        ? '$fx_in = @($input); if ($fx_in.Count -gt 0) { [Console]::Error.WriteLine(' +
+          psStr(
+            'fauxnix: function calls in a pipeline are not supported yet; call the function as its own command instead',
+          ) +
+          '); $script:fx_exit = 1 } else { fx-fncall $global:fx_fnmap[$fx_dn] $fx_na }'
+        : 'fx-fncall $global:fx_fnmap[$fx_dn] $fx_na';
+      body = [
+        '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
+        '$fx_dn = [string](' + nameExpr + ')',
+        'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_dn)) {',
+        '  ' + fnCall,
+        '} else {',
+        '  ' + nativeDyn,
+        '}',
+      ].join('\n');
+    }
   }
 
   // `VAR=value cmd` is command-scoped. Values are captured in the
@@ -1230,7 +1305,7 @@ export function wrapTempEnv(
   for (const u of unsets) {
     const uq = u.replace(/'/g, "''");
     lines.push(
-      '  Remove-Item -LiteralPath ' + psStr('Env:\\' + u) + ' -ErrorAction SilentlyContinue',
+      '  Remove-Item -LiteralPath ' + psStr('Env:\\' + u) + ' -Confirm:$false -ErrorAction SilentlyContinue',
     );
     lines.push('  fx-arrdrop ' + psStr(u));
     // `env -u NAME` must hide NAME from fx-envget / fx-isset for the
@@ -1340,13 +1415,13 @@ export function wrapTempEnv(
           psStr(n) +
           ']) { Remove-Item -LiteralPath ' +
           p +
-          ' -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
+          ' -Confirm:$false -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
           p +
           ' -Value ' +
           save +
           '[' +
           psStr(n) +
-          '] } }',
+          '] -Confirm:$false } }',
       );
     } else {
       lines.push(
@@ -1356,13 +1431,13 @@ export function wrapTempEnv(
           psStr(n) +
           ']) { Remove-Item -LiteralPath ' +
           p +
-          ' -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
+          ' -Confirm:$false -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath ' +
           p +
           ' -Value ' +
           save +
           '[' +
           psStr(n) +
-          '] }',
+          '] -Confirm:$false }',
       );
     }
     const restoreArr = 'fx-arrpackset ' + psStr(n) + ' ' + arrSave + '[' + psStr(n) + ']';
@@ -1639,7 +1714,7 @@ function translateFor(cmd: ForCommand, translation: TranslationContext): string 
   const lines = [
     '$fx_for = ' + argListExpr(cmd.words),
     'foreach ($fx_it in @($fx_for)) {',
-    "  Set-Item -LiteralPath ('Env:\\' + '" + n + "') -Value ([string]$fx_it)",
+    "  Set-Item -LiteralPath ('Env:\\' + '" + n + "') -Value ([string]$fx_it) -Confirm:$false",
     "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne '" +
       n +
       "' }) + '" +
@@ -1849,7 +1924,7 @@ function translateWhileReadPipe(cmd: WhileCommand, translation: TranslationConte
     "    $fxwr_v = ''",
     '    if ($fxwr_ri -lt $fxwr_vals.Count) { $fxwr_v = [string]$fxwr_vals[$fxwr_ri] }',
     '    $fxwr_ri = $fxwr_ri + 1',
-    "    Set-Item -LiteralPath ('Env:\\' + $fxwr_n) -Value $fxwr_v",
+    "    Set-Item -LiteralPath ('Env:\\' + $fxwr_n) -Value $fxwr_v -Confirm:$false",
     "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fxwr_n }) + $fxwr_n) -join ';')",
     "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fxwr_n }) -join ';')",
     '    fx-arrdrop $fxwr_n',
@@ -2484,9 +2559,11 @@ const WRAP_HELPER_ORDER = [
   'fx-arrput',
   'fx-arrclr',
   'fx-subget',
+  'fx-subgetu',
   'fx-arrslice',
   'fx-casematch',
   'fx-subst',
+  'fx-strip',
   'fx-casemap',
   'fx-slice',
   'fx-winargv',
@@ -2524,9 +2601,11 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-arrput': ['fx-arrdrop', 'fx-svenc'],
   'fx-arrclr': ['fx-arrdrop'],
   'fx-subget': ['fx-arrload', 'fx-ifs1'],
+  'fx-subgetu': ['fx-arrload'],
   'fx-arrslice': ['fx-arrload'],
   'fx-casematch': [],
   'fx-subst': [],
+  'fx-strip': [],
   'fx-casemap': [],
   'fx-slice': [],
   'fx-winargv': [],
@@ -2862,7 +2941,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       "    $env:FAUXNIX_ARRS = ((@($env:FAUXNIX_ARRS -split [string][char]10 | Where-Object { $_ -ne '' }) + ($n + [string][char]61 + ($encs -join [string][char]30))) -join [string][char]10)",
       '  }',
       "  $fx_0 = $(if ($vals.Count -gt 0) { [string]$vals[0] } else { '' })",
-      '  Set-Item -LiteralPath (\'Env:\\\' + $n) -Value $fx_0',
+      '  Set-Item -LiteralPath (\'Env:\\\' + $n) -Value $fx_0 -Confirm:$false',
       "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       '  $fx_sv = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair } }',
@@ -2873,7 +2952,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-arrclr($n) {',
       '  $n = [string]$n',
       '  fx-arrdrop $n',
-      "  Remove-Item -LiteralPath ('Env:\\' + $n) -ErrorAction SilentlyContinue",
+      "  Remove-Item -LiteralPath ('Env:\\' + $n) -Confirm:$false -ErrorAction SilentlyContinue",
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  $fx_sv = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair } }; $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
@@ -2889,6 +2968,19 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $i = 0',
       '  if (-not [int]::TryParse($ix, [ref]$i)) { return \'\' }',
       "  if ($i -lt 0 -or $i -ge $arr.Count) { return '' }",
+      '  return [string]$arr[$i]',
+      '}',
+    ],
+    'fx-subgetu': [
+      // Unset-aware element read for the parameter operators: out of range
+      // is $null (unset), not ''. Arrays are packed densely, so an out-of-
+      // range index is the only unset signal (#303 review follow-up).
+      'function fx-subgetu($n, $ix) {',
+      '  $arr = @(fx-arrload $n)',
+      '  $ix = [string]$ix',
+      '  $i = 0',
+      '  if (-not [int]::TryParse($ix, [ref]$i)) { return $null }',
+      '  if ($i -lt 0 -or $i -ge $arr.Count) { return $null }',
       '  return [string]$arr[$i]',
       '}',
     ],
@@ -2941,6 +3033,55 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  return $rx.Replace($s, $fx_rep, 1)',
       '}',
     ],
+    'fx-strip': [
+      // Same glob subset as fx-subst: * and ? only. [abc] is literal, not a class.
+      'function fx-strip($s, $pat, $suffix, $greedy) {',
+      '  if ($null -eq $s) { return \'\' }',
+      '  $s = [string]$s',
+      '  $pat = [string]$pat',
+      '  if ($pat -eq \'\') { return $s }',
+      '  $glob = $false',
+      '  foreach ($fx_c in $pat.ToCharArray()) {',
+      '    if ($fx_c -eq [char]42 -or $fx_c -eq [char]63) { $glob = $true; break }',
+      '  }',
+      '  if (-not $glob) {',
+      '    if ($suffix) {',
+      '      if ($s.Length -ge $pat.Length -and $s.EndsWith($pat)) { return $s.Substring(0, $s.Length - $pat.Length) }',
+      '      return $s',
+      '    }',
+      '    if ($s.StartsWith($pat)) { return $s.Substring($pat.Length) }',
+      '    return $s',
+      '  }',
+      '  $star = $(if ($greedy) { \'.*\' } else { \'.*?\' })',
+      '  $sb = New-Object System.Text.StringBuilder',
+      '  foreach ($fx_c in $pat.ToCharArray()) {',
+      '    if ($fx_c -eq [char]42) { [void]$sb.Append($star); continue }',
+      '    if ($fx_c -eq [char]63) { [void]$sb.Append(\'.\'); continue }',
+      '    [void]$sb.Append([regex]::Escape([string]$fx_c))',
+      '  }',
+      '  $src = $sb.ToString()',
+      // Prefix matching: Regex.Match is leftmost-first, so lazy `*` already
+      // yields the shortest prefix and greedy the longest. Suffix+greedy is
+      // also leftmost-first over `$`-anchored candidates (leftmost start =
+      // longest suffix). But suffix+SHORTEST needs the RIGHTMOST start, and
+      // .NET has no rightmost-first Match — RightToLeft changes quantifier
+      // direction too. Enumerate candidate suffixes short-first instead.
+      '  if ($suffix -and -not $greedy) {',
+      '    $fullPat = \'^(\' + $src + \')$\'',
+      '    $full = New-Object System.Text.RegularExpressions.Regex($fullPat, [System.Text.RegularExpressions.RegexOptions]::Singleline)',
+      '    for ($fx_k = 0; $fx_k -le $s.Length; $fx_k++) {',
+      '      if ($full.IsMatch($s.Substring($s.Length - $fx_k))) { return $s.Substring(0, $s.Length - $fx_k) }',
+      '    }',
+      '    return $s',
+      '  }',
+      '  $anchored = $(if ($suffix) { \'(\' + $src + \')$\' } else { \'^(\' + $src + \')\' })',
+      '  $rx = New-Object System.Text.RegularExpressions.Regex($anchored, [System.Text.RegularExpressions.RegexOptions]::Singleline)',
+      '  $m = $rx.Match($s)',
+      '  if (-not $m.Success) { return $s }',
+      '  if ($suffix) { return $s.Substring(0, $m.Index) }',
+      '  return $s.Substring($m.Index + $m.Length)',
+      '}',
+    ],
     'fx-casemap': [
       'function fx-casemap($s, $all, $upper) {',
       '  if ($null -eq $s) { return \'\' }',
@@ -2953,8 +3094,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $h = $s.Substring(0, 1)',
       '  $t = $(if ($s.Length -gt 1) { $s.Substring(1) } else { \'\' })',
       '  if ($upper) { return $h.ToUpperInvariant() + $t }',
-      '  return $h.ToLowerInvariant() + $t',
-      '}',
+      '  return $h.ToLowerInvariant() + $t',      '}',
     ],
     'fx-arrslice': [
       'function fx-arrslice($n, $off, $len) {',
@@ -3226,7 +3366,10 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-varset($n, $v) {',
       '  $n = [string]$n',
       '  $v = [string]$v',
-      "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $v",
+      // PowerShell 7's Env: provider implements ShouldProcess. Under
+      // -NonInteractive a confirm prompt becomes a terminating
+      // "Read and Prompt functionality is not available." (#297)
+      "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $v -Confirm:$false",
       '  fx-arrdrop $n',
       "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
@@ -3243,7 +3386,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
     'fx-varunset': [
       'function fx-varunset($n) {',
       '  $n = [string]$n',
-      "  Remove-Item -LiteralPath ('Env:\\' + $n) -ErrorAction SilentlyContinue",
+      "  Remove-Item -LiteralPath ('Env:\\' + $n) -Confirm:$false -ErrorAction SilentlyContinue",
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  fx-arrdrop $n',
@@ -3260,8 +3403,8 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-varrestore($rec) {',
       "  $n = [string]$rec['n']",
       "  $p = 'Env:\\' + $n",
-      "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) }",
-      '  else { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }',
+      "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) -Confirm:$false }",
+      '  else { Remove-Item -LiteralPath $p -Confirm:$false -ErrorAction SilentlyContinue }',
       "  if ($rec['exp']) {",
       "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  } else {',
@@ -3309,7 +3452,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    $rest = $stack.Substring($nl + 1)',
       '  }',
       "  if ($rest -eq '') {",
-      "    Remove-Item -LiteralPath 'Env:\\FAUXNIX_POS_STACK' -ErrorAction SilentlyContinue",
+      "    Remove-Item -LiteralPath 'Env:\\FAUXNIX_POS_STACK' -Confirm:$false -ErrorAction SilentlyContinue",
       '  } else {',
       '    $env:FAUXNIX_POS_STACK = $rest',
       '  }',
@@ -3586,9 +3729,9 @@ while ($true) {
         $fx_en = [string]$fx_p.Name
         $fx_ev = [string]$fx_p.Value
         if ($fx_ev -eq '') {
-          Remove-Item -LiteralPath ('Env:\\' + $fx_en) -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath ('Env:\\' + $fx_en) -Confirm:$false -ErrorAction SilentlyContinue
         } else {
-          Set-Item -LiteralPath ('Env:\\' + $fx_en) -Value $fx_ev
+          Set-Item -LiteralPath ('Env:\\' + $fx_en) -Value $fx_ev -Confirm:$false
         }
       }
     }

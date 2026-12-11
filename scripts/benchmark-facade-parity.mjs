@@ -32,12 +32,43 @@ const gitBash = process.env.FAUXNIX_BENCH_GIT_BASH || 'C:\\Program Files\\Git\\b
 const arch = process.arch === 'x64' || process.arch === 'arm64' ? process.arch : null;
 
 const COMMANDS = [
+  // T6/T7 HARD gate: the full 2.3.0 language surface, deterministic and
+  // side-effect-light. Errors are exit-code/stderr disagreements with Git
+  // Bash; stdout-only differences (padding, encodings) do not count.
   'echo hello',
   "printf 'a\\nb\\n' | wc -l",
   'cat words.txt',
   'cat missing-fixture.txt',
   'echo routed > routed.txt',
   'echo *.txt',
+  // quoting and word splitting
+  'echo "a  b" \'c d\'',
+  // variables, expansion, string ops
+  'X=world; echo "hi $X"',
+  'X=abcd; echo ${X:1:2}',
+  'echo $((3*7+1))',
+  // control flow
+  'for i in 1 2 3; do printf "%s," "$i"; done; echo',
+  'for ((i=0;i<3;i++)); do printf "%s" "$i"; done; echo',
+  'if [ -f words.txt ]; then echo yes; else echo no; fi',
+  'case b in a) echo A;; b) echo B;; *) echo S;; esac',
+  // functions (2.3.0)
+  'f() { echo "in:$1"; }; f x',
+  // heredoc (2.3.0)
+  "cat << 'EOF'\nheredoc line\nEOF",
+  // while read as a pipeline stage (2.3.0)
+  "printf 'p\nq\n' | while read l; do echo \"got $l\"; done",
+  // text filters
+  "printf '1\\n2\\n' | awk '{s+=$1} END {print s}'",
+  "echo hello | sed 's/l/L/g'",
+  "printf 'x\\ny\\n' | grep x",
+  // redirects and exit codes
+  'echo more >> routed.txt',
+  'cat missing-fixture.txt 2>&1 | wc -l',
+  'grep -q hello words.txt; echo rc=$?',
+  'false; echo code=$?',
+  // glob over real files
+  'echo *.md',
 ];
 
 function oneLine(value) {

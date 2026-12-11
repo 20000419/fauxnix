@@ -265,7 +265,7 @@ const unset: Handler = (args) => {
     '$fx_ns = ' + textArgs(names),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_n -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { [Console]::Error.WriteLine(\"bash: unset: '\" + $fx_n + \"': not a valid identifier\"); $script:fx_exit = 1; continue }",
-    "  Remove-Item -LiteralPath ('Env:\\' + $fx_n) -ErrorAction SilentlyContinue",
+    "  Remove-Item -LiteralPath ('Env:\\' + $fx_n) -Confirm:$false -ErrorAction SilentlyContinue",
     "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) -join ';')",
     "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) + $fx_n) -join ';')",
     '  ' + emitSetValDelRuntime('$fx_n'),
@@ -675,6 +675,9 @@ const type: Handler = (args) => {
     '$fx_ns = ' + textArgs(ws),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_b -contains $fx_n) { $fx_n + ' is /usr/bin/' + $fx_n }",
+    // Same lookup order as command -v: builtins first, then a session
+    // function, then PATH. (#299)
+    "  elseif ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_n)) { $fx_n + ' is a function' }",
     '  else {',
     '    $fx_w = fx-which $fx_n',
     "    if ($fx_w -eq '') { [Console]::Error.WriteLine('bash: type: ' + $fx_n + ': not found'); $script:fx_exit = 1 }",
@@ -721,7 +724,12 @@ const commandCmd: Handler = (args, ctx) => {
       identify === 'verbose'
         ? "  if ($fx_b -contains $fx_n) { $fx_n + ' is /usr/bin/' + $fx_n }"
         : "  if ($fx_b -contains $fx_n) { '/usr/bin/' + $fx_n }",
-      '  else {',
+      // Functions cannot override builtins in fauxnix, so the builtin
+      // branch stays first. Other names: report a session function
+      // before PATH, like bash `command -v`. (#299)
+      "  elseif ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_n)) {",
+      identify === 'verbose' ? "    $fx_n + ' is a function'" : '    $fx_n',
+      '  } else {',
       '    $fx_w = fx-which $fx_n',
       "    if ($fx_w -eq '') { $script:fx_exit = 1 }",
       identify === 'verbose'
@@ -743,6 +751,7 @@ const commandCmd: Handler = (args, ctx) => {
     ctx.position,
     ctx.hasStdin,
     ctx.translationMode === 'pure' ? PURE_TRANSLATION : EXECUTE_TRANSLATION,
+    { skipFunctions: true },
   );
 };
 
@@ -1207,7 +1216,7 @@ const FX_TNK_FN = [
   '  $n = [string]$n',
   '  $fx_ev = Get-ChildItem Env: | Where-Object { $_.Name -ceq $n } | Select-Object -First 1',
   '  $nm = if ($fx_ev) { $fx_ev.Name } else { $n }',
-  "  Set-Item -LiteralPath ('Env:' + $nm) -Value ([string][long]$v)",
+  "  Set-Item -LiteralPath ('Env:' + $nm) -Value ([string][long]$v) -Confirm:$false",
   '  fx-arrdrop $n',
   "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
   "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
@@ -2731,7 +2740,7 @@ const readCmd: Handler = (args, ctx) => {
     ctx.hasStdin ? '' : '$script:fx_exit = 1',
     names.length === 1
       ? [
-          "Set-Item -LiteralPath ('Env:\\' + " + psStr(first) + ') -Value $fx_line',
+          "Set-Item -LiteralPath ('Env:\\' + " + psStr(first) + ') -Value $fx_line -Confirm:$false',
           " $n = " + psStr(first),
           " $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
           " $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
@@ -2744,7 +2753,7 @@ const readCmd: Handler = (args, ctx) => {
           'foreach ($fx_i in 0..' + (names.length - 1) + ') {',
           '  $n = @(' + names.map(psStr).join(',') + ')[$fx_i]',
           "  $fx_v = $(if ($fx_i -lt $fx_fs.Count) { [string]$fx_fs[$fx_i] } else { '' })",
-          "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $fx_v",
+          "  Set-Item -LiteralPath ('Env:\\' + $n) -Value $fx_v -Confirm:$false",
           "  $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
           "  $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
           '  fx-arrdrop $n',
@@ -2802,7 +2811,7 @@ const source: Handler = (args) => {
       ' -and $fx_v[$fx_v.Length-1] -eq ' +
       q("'") +
       '))) { $fx_v = $fx_v.Substring(1, $fx_v.Length - 2) }',
-    "    Set-Item -LiteralPath ('Env:\\' + $fx_n) -Value $fx_v",
+    "    Set-Item -LiteralPath ('Env:\\' + $fx_n) -Value $fx_v -Confirm:$false",
     "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) + $fx_n) -join ';')",
     "    $env:FAUXNIX_UNSETVARS = (@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) -join ';')",
     '    fx-arrdrop $fx_n',

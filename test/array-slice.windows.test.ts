@@ -92,6 +92,21 @@ describe.skipIf(!runnable)('array slice on Windows (runtime parity)', { timeout:
       'v=abcdef; a=(wxyz x y z); printf \'%s|\' "${v:1:2}" "${v: -2}" "${v:1:-1}" "${a[2]}" "${a:1:2}"',
       'bc|ef|bcde|y|xy|',
     ],
+    // ${name[*]:offset:length}: unquoted splats; quoted joins on the first IFS character.
+    // Captured from Git Bash 5.2.37 (`bash --noprofile --norc -c`).
+    ['a=(w x y z); echo "${a[*]:1:2}"', 'x y\n'],
+    ['a=(w x y z); echo ${a[*]:1:2}', 'x y\n'],
+    ['a=(w x y z); echo "${a[*]: -2:2}"', 'y z\n'],
+    ['a=(w x y z); echo "${a[*]:1}"', 'x y z\n'],
+    ['a=(w x y z); n=1; m=2; echo "${a[*]:$n:$m}"', 'x y\n'],
+    ['a=(w x y z); set -- "${a[*]:1:2}"; echo $#', '1\n'],
+    ['a=(w x y z); set -- ${a[*]:1:2}; echo $#', '2\n'],
+    ['a=(w x y z); set -- "${a[@]:1:2}"; echo $#', '2\n'],
+    ['a=(w x y z); IFS=:; printf \'<%s>\' "${a[*]:1:2}"; unset IFS', '<x:y>'],
+    ['a=(w x y z); IFS=:; printf \'<%s>\' "${a[@]:1:2}"; unset IFS', '<x><y>'],
+    ['a=(w x y z); IFS=:; b="${a[*]:1:2}"; printf \'<%s>\' "$b"; unset IFS', '<x:y>'],
+    ['a=(w x y z); printf \'<%s>\' "P${a[*]:1:2}S"', '<Px yS>'],
+    ['a=(w x y z); printf \'<%s>\' "P${a[@]:1:2}S"', '<Px><yS>'],
   ])('%s', async (command, stdout) => {
     const result = await run(command);
     expect(result.exitCode, result.stderr).toBe(0);

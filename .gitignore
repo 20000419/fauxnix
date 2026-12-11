@@ -12,3 +12,4 @@ grok_work/
 
 # locally built facade stub binaries (release artifacts come from CI)
 dist-stub/
+routed.txt

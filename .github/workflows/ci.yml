@@ -43,6 +43,7 @@ jobs:
       FAUXNIX_FACADE_E2E: '1'
       FAUXNIX_DIFF_ORACLE: ${{ matrix.name == 'windows-x64-desktop' && matrix.node == '22.20.0' && '1' || '' }}
       FAUXNIX_FACADE_DIFF: ${{ matrix.name == 'windows-x64-desktop' && matrix.node == '22.20.0' && '1' || '' }}
+      FAUXNIX_RELEASE_CHECK_TEST_COUNT: ${{ matrix.name == 'windows-x64-desktop' && matrix.node == '22.20.0' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -75,7 +76,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path 'C:\Program Files\Git\bin\bash.exe')) {
-            throw 'The minimum-runtime lane requires Git Bash for the 270-case and supplementary compatibility gates'
+            throw 'The minimum-runtime lane requires Git Bash for the 404-case and supplementary compatibility gates'
           }
       - run: npm test
       - run: npm run test:package
