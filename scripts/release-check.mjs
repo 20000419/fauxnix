@@ -91,28 +91,34 @@ export function checkRelease(root = packageRoot, { requireTag = false } = {}) {
       );
     }
     // The test-count comparison needs the dev dependency; fixture trees
-    // without it only validate the version sentence.
+    // without it only validate the version sentence. The numeric equality
+    // check is opt-in: `vitest list` omits describe.skipIf suites, so the
+    // collected count is host-dependent (Linux skips the Windows runtime
+    // files; Windows Core vs Desktop and x64 vs ARM also differ). CI sets
+    // FAUXNIX_RELEASE_CHECK_TEST_COUNT=1 only on the oracle lane
+    // (windows-x64-desktop, Node 22.20.0). Other jobs still require the
+    // README sentence to exist and the version to match.
     if (existsSync(resolve(root, 'node_modules/vitest/vitest.mjs'))) {
       const countSentence = readme.match(/\*\*109 translated commands[^\d]*([\d,]+) automated tests/);
       if (!countSentence) {
         problems.push('README.md must advertise "109 translated commands · N automated tests"');
-      } else {
-      const listed = spawnSync(
-        process.execPath,
-        ['node_modules/vitest/vitest.mjs', 'list', '--disable-console-intercept'],
-        { cwd: root, encoding: 'utf8', windowsHide: true },
-      );
-      if (listed.error || listed.status !== 0) {
-        problems.push(`could not count tests via vitest list: ${listed.error?.message ?? listed.stderr}`);
-      } else {
-        const actual = listed.stdout.trim().split(/\r?\n/).filter(Boolean).length;
-        const advertised = Number(countSentence[1].replace(/,/g, ''));
-        if (advertised !== actual) {
-          problems.push(
-            `README.md advertises ${advertised} automated tests, vitest collects ${actual}`,
-          );
+      } else if (process.env.FAUXNIX_RELEASE_CHECK_TEST_COUNT === '1') {
+        const listed = spawnSync(
+          process.execPath,
+          ['node_modules/vitest/vitest.mjs', 'list', '--disable-console-intercept'],
+          { cwd: root, encoding: 'utf8', windowsHide: true },
+        );
+        if (listed.error || listed.status !== 0) {
+          problems.push(`could not count tests via vitest list: ${listed.error?.message ?? listed.stderr}`);
+        } else {
+          const actual = listed.stdout.trim().split(/\r?\n/).filter(Boolean).length;
+          const advertised = Number(countSentence[1].replace(/,/g, ''));
+          if (advertised !== actual) {
+            problems.push(
+              `README.md advertises ${advertised} automated tests, vitest collects ${actual}`,
+            );
+          }
         }
-      }
       }
     }
   } catch (error) {
