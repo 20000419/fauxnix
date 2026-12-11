@@ -64,8 +64,8 @@ describe('${name[@]:offset:length} parsing', () => {
     expect(firstArgs('echo ${a[1]}')[0]).toEqual([{ kind: 'Var', name: 'a', index: '1' }]);
   });
 
-  it('still rejects element slices, glued :- , and arithmetic offsets', () => {
-    expect(() => parseCommand('echo ${a[0]:1:2}')).toThrow(/subarray slice is not supported/);
+  it('still rejects glued :- , and arithmetic offsets', () => {
+    expect(() => parseCommand('echo ${a[0]:-2}')).not.toThrow(); // element :- default (#303)
     // ${a[@]:-2} is the :- operator, not a negative offset (bash needs a space)
     expect(() => parseCommand('echo ${a[@]:-2}')).toThrow(/subarray slice is not supported/);
     expect(() => parseCommand('echo ${a[@]:1+1}')).toThrow(/subarray slice is not supported/);

@@ -215,28 +215,31 @@ export function paramExpr(
   name: string,
   op: ':-' | ':=' | ':+' | ':?' | '-' | '+' | '?',
   word: string,
+  get?: string,
+  label?: string,
 ): string {
   const alt = paramWordExpr(word);
-  const get = '(fx-scalar0 ' + psStr(name) + ')';
+  const source = get ?? '(fx-scalar0 ' + psStr(name) + ')';
+  const shown = label ?? name;
   const empty = '($null -eq $fx_pv -or [string]$fx_pv -eq \'\')';
   const unset = '($null -eq $fx_pv)';
   if (op === ':-') {
-    return '$( $fx_pv = ' + get + '; if (' + empty + ') { ' + alt + ' } else { $fx_pv } )';
+    return '$( $fx_pv = ' + source + '; if (' + empty + ') { ' + alt + ' } else { $fx_pv } )';
   }
   if (op === '-') {
-    return '$( $fx_pv = ' + get + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
+    return '$( $fx_pv = ' + source + '; if (' + unset + ') { ' + alt + ' } else { $fx_pv } )';
   }
   if (op === ':+') {
-    return '$( $fx_pv = ' + get + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
+    return '$( $fx_pv = ' + source + '; if (' + empty + ') { \'\' } else { ' + alt + ' } )';
   }
   if (op === '+') {
-    return '$( $fx_pv = ' + get + '; if (' + unset + ') { \'\' } else { ' + alt + ' } )';
+    return '$( $fx_pv = ' + source + '; if (' + unset + ') { \'\' } else { ' + alt + ' } )';
   }
-  const msg = word === '' ? name + ': parameter null or not set' : name + ': ' + word;
+  const msg = word === '' ? shown + ': parameter null or not set' : shown + ': ' + word;
   const cond = op === ':?' ? empty : unset;
   return (
     '$( $fx_pv = ' +
-    get +
+    source +
     '; if (' +
     cond +
     ') { [Console]::Error.WriteLine(' +
@@ -280,10 +283,14 @@ export function varExpr(
 ): string {
   if (extra && extra.replace) {
     const r = extra.replace;
+    const src =
+      index !== undefined && index !== '@' && index !== '*'
+        ? '(fx-subget ' + psStr(name) + ' ' + psStr(index) + ')'
+        : '(fx-scalar0 ' + psStr(name) + ')';
     return (
-      '(fx-subst (fx-scalar0 ' +
-      psStr(name) +
-      ') ' +
+      '(fx-subst ' +
+      src +
+      ' ' +
       psStr(r.pat) +
       ' ' +
       psStr(r.repl) +
@@ -301,9 +308,25 @@ export function varExpr(
     if (index === '@' || index === '*') {
       return '((@(fx-arrslice ' + psStr(name) + ' ' + off + ' ' + len + ') -join (fx-ifs1)))';
     }
+    if (index !== undefined && index !== '*') {
+      return '(fx-slice (fx-subget ' + psStr(name) + ' ' + psStr(index) + ') ' + off + ' ' + len + ')';
+    }
     return '(fx-slice (fx-scalar0 ' + psStr(name) + ') ' + off + ' ' + len + ')';
   }
-  if (param) return paramExpr(name, param.op, param.word);
+  if (param) {
+    if (index !== undefined && index !== '@' && index !== '*') {
+      // Unset-aware read: the non-colon operators (- + ?) must see an
+      // out-of-range element as $null (unset), not ''.
+      return paramExpr(
+        name,
+        param.op,
+        param.word,
+        '(fx-subgetu ' + psStr(name) + ' ' + psStr(index) + ')',
+        name + '[' + index + ']',
+      );
+    }
+    return paramExpr(name, param.op, param.word);
+  }
   if (length) {
     if (index === '@' || index === '*') {
       return '@(fx-arrload ' + psStr(name) + ').Count';
@@ -2484,6 +2507,7 @@ const WRAP_HELPER_ORDER = [
   'fx-arrput',
   'fx-arrclr',
   'fx-subget',
+  'fx-subgetu',
   'fx-arrslice',
   'fx-casematch',
   'fx-subst',
@@ -2523,6 +2547,7 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-arrput': ['fx-arrdrop', 'fx-svenc'],
   'fx-arrclr': ['fx-arrdrop'],
   'fx-subget': ['fx-arrload', 'fx-ifs1'],
+  'fx-subgetu': ['fx-arrload'],
   'fx-arrslice': ['fx-arrload'],
   'fx-casematch': [],
   'fx-subst': [],
@@ -2887,6 +2912,19 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $i = 0',
       '  if (-not [int]::TryParse($ix, [ref]$i)) { return \'\' }',
       "  if ($i -lt 0 -or $i -ge $arr.Count) { return '' }",
+      '  return [string]$arr[$i]',
+      '}',
+    ],
+    'fx-subgetu': [
+      // Unset-aware element read for the parameter operators: out of range
+      // is $null (unset), not ''. Arrays are packed densely, so an out-of-
+      // range index is the only unset signal (#303 review follow-up).
+      'function fx-subgetu($n, $ix) {',
+      '  $arr = @(fx-arrload $n)',
+      '  $ix = [string]$ix',
+      '  $i = 0',
+      '  if (-not [int]::TryParse($ix, [ref]$i)) { return $null }',
+      '  if ($i -lt 0 -or $i -ge $arr.Count) { return $null }',
       '  return [string]$arr[$i]',
       '}',
     ],
