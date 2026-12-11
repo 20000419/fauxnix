@@ -150,6 +150,8 @@ export type WordPart =
       length?: boolean;
       /** `${name/pat/str}` (first) / `${name//pat/str}` (global). Pattern is a bash glob. */
       replace?: { global: boolean; pat: string; repl: string };
+      /** `${name#pat}` / `##` (prefix) and `${name%pat}` / `%%` (suffix). Same glob subset as replace (`*`, `?`). */
+      strip?: { side: 'prefix' | 'suffix'; greedy: boolean; pat: string };
       /** `${name:offset:length}` scalar substring, `${name[i]:offset:length}` element substring, or `${name[@]:offset:length}` subarray slice. */
       slice?: { offset: string; length?: string };
     }
