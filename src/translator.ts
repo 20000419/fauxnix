@@ -2970,6 +2970,20 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    [void]$sb.Append([regex]::Escape([string]$fx_c))',
       '  }',
       '  $src = $sb.ToString()',
+      // Prefix matching: Regex.Match is leftmost-first, so lazy `*` already
+      // yields the shortest prefix and greedy the longest. Suffix+greedy is
+      // also leftmost-first over `$`-anchored candidates (leftmost start =
+      // longest suffix). But suffix+SHORTEST needs the RIGHTMOST start, and
+      // .NET has no rightmost-first Match — RightToLeft changes quantifier
+      // direction too. Enumerate candidate suffixes short-first instead.
+      '  if ($suffix -and -not $greedy) {',
+      '    $fullPat = \'^(\' + $src + \')$\'',
+      '    $full = New-Object System.Text.RegularExpressions.Regex($fullPat, [System.Text.RegularExpressions.RegexOptions]::Singleline)',
+      '    for ($fx_k = 0; $fx_k -le $s.Length; $fx_k++) {',
+      '      if ($full.IsMatch($s.Substring($s.Length - $fx_k))) { return $s.Substring(0, $s.Length - $fx_k) }',
+      '    }',
+      '    return $s',
+      '  }',
       '  $anchored = $(if ($suffix) { \'(\' + $src + \')$\' } else { \'^(\' + $src + \')\' })',
       '  $rx = New-Object System.Text.RegularExpressions.Regex($anchored, [System.Text.RegularExpressions.RegexOptions]::Singleline)',
       '  $m = $rx.Match($s)',
