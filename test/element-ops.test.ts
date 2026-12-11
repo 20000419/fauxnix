@@ -71,7 +71,8 @@ describe('${name[i]:offset:length} and element operators', () => {
   });
 
   it('emits param and replace against fx-subget, and :? names the element', () => {
-    expect(bodyOf('echo ${a[0]:-MISSING}')).toContain("fx-subget 'a' '0'");
+    // param operators read unset-aware: out of range is $null for - / + / ?
+    expect(bodyOf('echo ${a[0]:-MISSING}')).toContain("fx-subgetu 'a' '0'");
     expect(bodyOf('echo ${a[0]:-MISSING}')).not.toContain("fx-scalar0 'a'");
     expect(bodyOf('echo ${a[0]/x/X}')).toContain("fx-subst (fx-subget 'a' '0') 'x' 'X' $false");
     expect(bodyOf('echo ${a[0]//x/X}')).toContain("fx-subst (fx-subget 'a' '0') 'x' 'X' $true");

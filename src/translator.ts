@@ -314,11 +314,13 @@ export function varExpr(
   }
   if (param) {
     if (index !== undefined && index !== '@' && index !== '*') {
+      // Unset-aware read: the non-colon operators (- + ?) must see an
+      // out-of-range element as $null (unset), not ''.
       return paramExpr(
         name,
         param.op,
         param.word,
-        '(fx-subget ' + psStr(name) + ' ' + psStr(index) + ')',
+        '(fx-subgetu ' + psStr(name) + ' ' + psStr(index) + ')',
         name + '[' + index + ']',
       );
     }
@@ -2489,6 +2491,7 @@ const WRAP_HELPER_ORDER = [
   'fx-arrput',
   'fx-arrclr',
   'fx-subget',
+  'fx-subgetu',
   'fx-arrslice',
   'fx-casematch',
   'fx-subst',
@@ -2528,6 +2531,7 @@ const WRAP_HELPER_DEPS: Record<WrapHelper, WrapHelper[]> = {
   'fx-arrput': ['fx-arrdrop', 'fx-svenc'],
   'fx-arrclr': ['fx-arrdrop'],
   'fx-subget': ['fx-arrload', 'fx-ifs1'],
+  'fx-subgetu': ['fx-arrload'],
   'fx-arrslice': ['fx-arrload'],
   'fx-casematch': [],
   'fx-subst': [],
@@ -2892,6 +2896,19 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  $i = 0',
       '  if (-not [int]::TryParse($ix, [ref]$i)) { return \'\' }',
       "  if ($i -lt 0 -or $i -ge $arr.Count) { return '' }",
+      '  return [string]$arr[$i]',
+      '}',
+    ],
+    'fx-subgetu': [
+      // Unset-aware element read for the parameter operators: out of range
+      // is $null (unset), not ''. Arrays are packed densely, so an out-of-
+      // range index is the only unset signal (#303 review follow-up).
+      'function fx-subgetu($n, $ix) {',
+      '  $arr = @(fx-arrload $n)',
+      '  $ix = [string]$ix',
+      '  $i = 0',
+      '  if (-not [int]::TryParse($ix, [ref]$i)) { return $null }',
+      '  if ($i -lt 0 -or $i -ge $arr.Count) { return $null }',
       '  return [string]$arr[$i]',
       '}',
     ],
