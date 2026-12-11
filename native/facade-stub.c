@@ -145,6 +145,7 @@ static void append_arg(wchar_t **line, size_t *len, size_t *cap, const wchar_t *
   for (const wchar_t *c = arg; *c; c++) {
     if (*c == L' ' || *c == L'\t' || *c == L'"') { need_quotes = 1; break; }
   }
+  if (*arg == L'\0') need_quotes = 1; /* an empty arg needs explicit quoting */
   if (*len > 0 && (*line)[*len - 1] != L' ' && (*line)[*len - 1] != 0) {
     /* separator */
     if (*len + 1 >= *cap) { *cap = *cap * 2 + 16; *line = (wchar_t *)realloc(*line, *cap * sizeof(wchar_t)); }
@@ -163,11 +164,14 @@ static void append_arg(wchar_t **line, size_t *len, size_t *cap, const wchar_t *
       continue;
     }
     if (*c == L'"') {
-      size_t emit = (backslashes + 1) * 2 - 1; /* doubled backslashes + \" */
-      for (size_t i = 0; i < emit; i++) {
+      /* N backslashes then a literal quote -> 2N+1 backslashes + quote */
+      size_t emit_bs = backslashes * 2 + 1;
+      for (size_t i = 0; i < emit_bs; i++) {
         if (*len + 1 >= *cap) { *cap = *cap * 2 + 16; *line = (wchar_t *)realloc(*line, *cap * sizeof(wchar_t)); }
-        (*line)[(*len)++] = (i < backslashes * 2) ? L'\\' : L'"';
+        (*line)[(*len)++] = L'\\';
       }
+      if (*len + 1 >= *cap) { *cap = *cap * 2 + 16; *line = (wchar_t *)realloc(*line, *cap * sizeof(wchar_t)); }
+      (*line)[(*len)++] = L'"';
       (*line)[*len] = 0;
       backslashes = 0;
       continue;

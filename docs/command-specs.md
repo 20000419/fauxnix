@@ -831,4 +831,4 @@ Still non-fatal under `--strict`: a harness that is simply not installed, a faca
 
 - [#286](https://github.com/20000419/fauxnix/pull/286) keeps a pipeline trailing newline through `cat` / `head` / `tail` / `nl` / `tac` and strips the native-stdin UTF-8 BOM. `grep` / `sed` / `awk` can still drop that newline. Merged.
 - [#281](https://github.com/20000419/fauxnix/pull/281) adds `scripts/fetch-stub.mjs` and `scripts/benchmark-facade-parity.mjs`. Not a shell builtin. Merged.
-- [#277](https://github.com/20000419/fauxnix/pull/277) grows the differential corpus from 270 cases to 404. Tests only. The README figure stays 270 until that PR merges.
+- [#277](https://github.com/20000419/fauxnix/pull/277) grew the differential corpus from 270 cases to 404. Tests only. The README figure is 404.

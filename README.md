@@ -15,7 +15,7 @@ back output that looks like GNU/Linux: `ls -l` columns, bash-style error message
 codes, UTF-8/GBK handled automatically.
 
 One-command install for **Claude Code · Codex · OpenCode · Kimi Code · Qwen Code**, plus any MCP
-client. **110 translated commands · 1,990 automated tests · 270-case Git Bash differential
+client. **110 translated commands · 2,000 automated tests · 404-case Git Bash differential
 corpus plus 41 supplementary checks · zero LLM calls at runtime.**
 
 This checkout is **v2.3.0**. See [migration and release notes](docs/releases/v2.0.0.md)
@@ -187,7 +187,7 @@ isn't curl, mojibake from codepage mismatches, inscrutable `CategoryInfo` error 
 | agent writes plain bash | ✓ | ✓ | ✓ | ✗ |
 | only needs Node (no bash toolchain / VM) | ✓ | ✗ | ✗ (VM, GBs) | ✓ |
 | native Windows filesystem & environment | ✓ | mostly | ✗ (9P bridge) | ✓ |
-| differential compatibility | 269/270 cases identical; limits below | GNU reference | GNU tools | different contracts |
+| differential compatibility | 404-case Git Bash corpus; documented mismatches below | GNU reference | GNU tools | different contracts |
 | CRLF / UTF-8 / GBK traps handled | ✓ | locale-dependent | ✓ | ✗ |
 
 **If Git Bash already works for you, keep it** — we literally use it as our differential-testing
@@ -373,9 +373,10 @@ npx tsx scratch/run.mjs "any bash command"   # quick live check
 ```
 
 Differential vs Git Bash is locally opt-in (`FAUXNIX_DIFF_ORACLE=1`). The minimum-runtime
-Windows x64 / PowerShell 5.1 CI lane requires Git Bash and runs the 270-case primary corpus
+Windows x64 / PowerShell 5.1 CI lane requires Git Bash and runs the 404-case differential corpus
 plus a separate 41-case supplementary corpus. Other lanes may skip these checks.
-The primary corpus currently matches 269/270 cases (99.6%); the remaining observed mismatch
+The advertised automated-test count is the collection size on that same oracle lane.
+The last published 270-case baseline matched 269/270 cases (99.6%); the remaining observed mismatch
 is the documented Git Bash empty-regex-alternative behavior. The historical 253-case result
 is not a same-corpus comparison. See [`test/differential/README.md`](test/differential/README.md).
 The primary gate remains at least 200 cases and 95% identity; the weekly oracle also runs
