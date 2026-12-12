@@ -15,7 +15,7 @@ back output that looks like GNU/Linux: `ls -l` columns, bash-style error message
 codes, UTF-8/GBK handled automatically.
 
 One-command install for **Claude Code · Codex · OpenCode · Kimi Code · Qwen Code**, plus any MCP
-client. **110 translated commands · 2,084 automated tests · 404-case Git Bash differential
+client. **110 translated commands · 2,090 automated tests · 404-case Git Bash differential
 corpus plus 41 supplementary checks · zero LLM calls at runtime.**
 
 This checkout is **v2.3.0**. See [migration and release notes](docs/releases/v2.0.0.md)
@@ -146,14 +146,17 @@ Point Claude Code's **built-in Bash tool** at fauxnix — no MCP sidecar, zero p
 trips per command:
 
 ```bash
-fauxnix install --claude-shell     # builds a fauxnix-backed bash.exe (~85 MB) and sets
+fauxnix install --claude-shell     # installs a fauxnix-backed bash.exe and sets
                                    # CLAUDE_CODE_GIT_BASH_PATH; restart Claude Code after
 fauxnix doctor                     # reports the launcher status
 fauxnix install --claude-shell-off # restores the previous setting
 ```
 
-The launcher is a copy of your own node.exe with the facade bundle injected via Node SEA
-(experimental trade-off; the GA plan is a small prebuilt stub). It implements the bash argv
+The launcher uses a prebuilt stub when one is configured or cached, otherwise it copies
+your node.exe and injects the facade bundle via Node SEA (~85 MB). From a source checkout,
+[`node scripts/fetch-stub.mjs --require-attestation`](docs/rfc-stub-provenance.md)
+requires the stub workflow's GitHub attestation before caching a download.
+The launcher implements the bash argv
 contract (`bash -c`/`-lc`, `$0`/`$1` from trailing operands), adapts the harness's private
 command scaffolding (captured from a live session — payload execution, cwd markers, snapshot
 stubs), and always identifies itself via `--version`. The harness's own Bash approval flow
