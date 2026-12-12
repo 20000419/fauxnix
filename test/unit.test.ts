@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runCli, USAGE } from '../src/cli.js';
-import { collectDoctorReport } from '../src/doctor.js';
+import { fixtureDoctorReport } from './doctor-fixture.js';
 import { kimiConfigPath, qwenConfigPath, runInstall } from '../src/install.js';
 import { FauxnixParseError, isUnquotedLiteral, wordToString } from '../src/ast.js';
 import type { CommandList, SimpleCommand } from '../src/ast.js';
@@ -2453,7 +2453,7 @@ describe('cli doctor', () => {
   it('collectDoctorReport does not throw when no harness configs exist', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fauxnix-doctor-'));
     try {
-      const report = await collectDoctorReport({
+      const report = await fixtureDoctorReport({
         home: dir,
         cwd: dir,
         env: {},
@@ -2477,7 +2477,7 @@ describe('cli doctor', () => {
   it('reports encoding override and Node/MCP failures', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fauxnix-doctor-'));
     try {
-      const ansi = await collectDoctorReport({
+      const ansi = await fixtureDoctorReport({
         home: dir,
         cwd: dir,
         env: { FAUXNIX_NATIVE_ENCODING: 'ansi' },
@@ -2486,7 +2486,7 @@ describe('cli doctor', () => {
       expect(ansi.lines.join('\n')).toContain('ansi → GBK-native admin tools');
       expect(ansi.ok).toBe(true);
 
-      const oldNode = await collectDoctorReport({
+      const oldNode = await fixtureDoctorReport({
         home: dir,
         cwd: dir,
         env: {},
@@ -2496,7 +2496,7 @@ describe('cli doctor', () => {
       expect(oldNode.ok).toBe(false);
       expect(oldNode.lines.join('\n')).toContain('FAILED (requires >=22.20.0)');
 
-      const badMcp = await collectDoctorReport({
+      const badMcp = await fixtureDoctorReport({
         home: dir,
         cwd: dir,
         env: {},
@@ -2515,7 +2515,7 @@ describe('cli doctor', () => {
   it('detects harness configs conservatively', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fauxnix-doctor-'));
     try {
-      const empty = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const empty = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(empty.lines.join('\n')).toMatch(/claude\s+: not detected — see README/);
 
       writeFileSync(
@@ -2525,7 +2525,7 @@ describe('cli doctor', () => {
           projects: { 'C:\\repos\\fauxnix': { allowedTools: ['Bash'] } },
         }),
       );
-      const mention = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const mention = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(mention.lines.join('\n')).toContain('fauxnix MCP not listed');
       expect(mention.lines.join('\n')).not.toContain('fauxnix MCP configured');
 
@@ -2537,14 +2537,14 @@ describe('cli doctor', () => {
           },
         }),
       );
-      const claudeLocal = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const claudeLocal = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(claudeLocal.lines.join('\n')).toMatch(/claude\s+: fauxnix MCP configured/);
 
       writeFileSync(
         join(dir, '.claude.json'),
         JSON.stringify({ mcpServers: { fauxnix: { command: 'fauxnix', args: ['mcp'] } } }),
       );
-      const claude = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const claude = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(claude.lines.join('\n')).toMatch(/claude\s+: fauxnix MCP configured/);
 
       const homeDir = join(dir, 'home');
@@ -2555,7 +2555,7 @@ describe('cli doctor', () => {
         join(cwdDir, '.claude.json'),
         JSON.stringify({ mcpServers: { fauxnix: { command: 'fauxnix', args: ['mcp'] } } }),
       );
-      const cwdClaude = await collectDoctorReport({
+      const cwdClaude = await fixtureDoctorReport({
         home: homeDir,
         cwd: cwdDir,
         env: {},
@@ -2568,12 +2568,12 @@ describe('cli doctor', () => {
         join(dir, '.mcp.json'),
         JSON.stringify({ mcpServers: { fauxnix: { command: 'fauxnix', args: ['mcp'] } } }),
       );
-      const project = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const project = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(project.lines.join('\n')).toMatch(/claude\s+: fauxnix MCP configured/);
       expect(project.lines.join('\n')).toContain('.mcp.json');
 
       writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ name: 'unrelated', fauxnix: true }));
-      const unrelatedMcp = await collectDoctorReport({
+      const unrelatedMcp = await fixtureDoctorReport({
         home: dir,
         cwd: dir,
         env: {},
@@ -2583,14 +2583,14 @@ describe('cli doctor', () => {
 
       mkdirSync(join(dir, '.codex'));
       writeFileSync(join(dir, '.codex', 'config.toml'), '[model]\nmodel = "gpt-5"\n');
-      const codexBare = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const codexBare = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(codexBare.lines.join('\n')).toContain('codex mcp add fauxnix');
 
       writeFileSync(
         join(dir, '.codex', 'config.toml'),
         '[mcp_servers.fauxnix]\ncommand = "fauxnix"\nargs = ["mcp"]\n',
       );
-      const codex = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const codex = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(codex.lines.join('\n')).toMatch(/codex\s+: fauxnix MCP configured/);
 
       mkdirSync(join(dir, '.config', 'opencode'), { recursive: true });
@@ -2598,7 +2598,7 @@ describe('cli doctor', () => {
         join(dir, '.config', 'opencode', 'opencode.json'),
         JSON.stringify({ mcp: { fauxnix: { type: 'local', command: ['fauxnix', 'mcp'] } } }),
       );
-      const opencode = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const opencode = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(opencode.lines.join('\n')).toMatch(/opencode\s+: fauxnix MCP configured/);
 
       writeFileSync(
@@ -2607,7 +2607,7 @@ describe('cli doctor', () => {
           mcp: { servers: { fauxnix: { type: 'local', command: ['fauxnix', 'mcp'] } } },
         }),
       );
-      const opencodeV2 = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const opencodeV2 = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(opencodeV2.lines.join('\n')).toMatch(/opencode\s+: fauxnix MCP configured/);
 
       rmSync(join(dir, '.config'), { recursive: true, force: true });
@@ -2615,7 +2615,7 @@ describe('cli doctor', () => {
         join(dir, 'opencode.json'),
         JSON.stringify({ mcp: { fauxnix: { type: 'local', command: ['fauxnix', 'mcp'] } } }),
       );
-      const cwdOnly = await collectDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
+      const cwdOnly = await fixtureDoctorReport({ home: dir, cwd: dir, env: {}, nodeVersion: 'v22.20.0' });
       expect(cwdOnly.lines.join('\n')).toMatch(/opencode\s+: not detected — see README/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2687,7 +2687,7 @@ describe('install harness config', () => {
   }
 
   async function doctorText(dir: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
-    const report = await collectDoctorReport({
+    const report = await fixtureDoctorReport({
       home: dir,
       cwd: dir,
       env,
@@ -3246,6 +3246,7 @@ describe.skipIf(process.platform !== 'win32')('cli doctor spawn', () => {
     expect(r.stdout).toContain('powershell');
     expect(r.stdout).toContain('edition');
     expect(r.stdout).toContain(resolvePowerShell(process.env).expectedEdition);
+    expect(r.stdout).toMatch(/^ps-host\s+: LanguageMode=\S+; ExecutionPolicy=\S+$/m);
     expect(r.stdout).toContain('encoding');
     expect(r.stdout).toContain('FAUXNIX_NATIVE_ENCODING');
     expect(r.stdout).toContain('start with: fauxnix mcp');
