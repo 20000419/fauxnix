@@ -1207,6 +1207,15 @@ function literalExportName(w: Word): string | null | '' {
 
 let tempEnvSeq = 0;
 
+/** Emit a non-interactive removal for a trusted PowerShell name expression.
+ * The Env: provider can prompt (#297). PowerShell binds $null to a string
+ * parameter as "", which .NET 9+ preserves as a value instead of deleting
+ * the name. NullString passes a real CLR null on Desktop and Core (#319).
+ */
+export function removeProcessEnv(nameExpr: string): string {
+  return `[Environment]::SetEnvironmentVariable(${nameExpr}, [NullString]::Value, 'Process')`;
+}
+
 /** PS expr: encode a string so SETVALS records can stay newline-delimited. */
 export function encodeSetValExpr(srcExpr: string): string {
   return (
@@ -1304,13 +1313,7 @@ export function wrapTempEnv(
   lines.push('try {');
   for (const u of unsets) {
     const uq = u.replace(/'/g, "''");
-    lines.push(
-      // .NET removal, not the Env: provider: PS7's provider ShouldProcess
-      // has thrown under a NonInteractive resident host even with
-      // -Confirm:$false (#297 follow-up). SetEnvironmentVariable(null)
-      // removes and is a no-op when already absent.
-      '  [Environment]::SetEnvironmentVariable(' + psStr(u) + ", $null, 'Process')",
-    );
+    lines.push('  ' + removeProcessEnv(psStr(u)));
     lines.push('  fx-arrdrop ' + psStr(u));
     // `env -u NAME` must hide NAME from fx-envget / fx-isset for the
     // wrapped body. Removing Env:\NAME is not enough: an earlier
@@ -1417,9 +1420,9 @@ export function wrapTempEnv(
           save +
           '[' +
           psStr(n) +
-          ']) { [Environment]::SetEnvironmentVariable(' +
-          psStr(n) +
-          ", $null, 'Process') } else { Set-Item -LiteralPath " +
+          ']) { ' +
+          removeProcessEnv(psStr(n)) +
+          ' } else { Set-Item -LiteralPath ' +
           p +
           ' -Value ' +
           save +
@@ -1433,9 +1436,9 @@ export function wrapTempEnv(
           save +
           '[' +
           psStr(n) +
-          ']) { [Environment]::SetEnvironmentVariable(' +
-          psStr(n) +
-          ", $null, 'Process') } else { Set-Item -LiteralPath " +
+          ']) { ' +
+          removeProcessEnv(psStr(n)) +
+          ' } else { Set-Item -LiteralPath ' +
           p +
           ' -Value ' +
           save +
@@ -2878,11 +2881,8 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       "  if ($n -ceq 'TERM') { return 'xterm-256color' }",
       "  if ($n -ceq 'OLDPWD') { return $(if ($env:FAUXNIX_OLDPWD) { fx-posix([string]$env:FAUXNIX_OLDPWD) } else { $null }) }",
       "  if ($n -ceq 'HOSTNAME') { return [string]$env:COMPUTERNAME }",
-      // .NET read, not the Env: provider: on PS7 the provider view lags
-      // behind [Environment]::SetEnvironmentVariable removals (#297 fix),
-      // resurrecting unset names as set-but-empty. Enumerate keys with a
-      // case-sensitive compare: bash names are case-sensitive and the .NET
-      // getter itself is not.
+      // Enumerate keys for a case-sensitive comparison: bash names are
+      // case-sensitive and the .NET getter on Windows is not.
       '  $fx_net = [Environment]::GetEnvironmentVariables()',
       '  foreach ($fx_k in @($fx_net.Keys)) { if ([string]$fx_k -ceq $n) { return [string]$fx_net[$fx_k] } }',
       '  return $null',
@@ -2961,7 +2961,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-arrclr($n) {',
       '  $n = [string]$n',
       '  fx-arrdrop $n',
-      "  [Environment]::SetEnvironmentVariable($n, $null, 'Process')",
+      '  ' + removeProcessEnv('$n'),
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  $fx_sv = @(); foreach ($fx_pair in @($env:FAUXNIX_SETVALS -split [string][char]10)) { $fx_eq = $fx_pair.IndexOf([char]61); if ($fx_eq -lt 1) { continue }; if ($fx_pair.Substring(0, $fx_eq) -cne $n) { $fx_sv += $fx_pair } }; $env:FAUXNIX_SETVALS = ($fx_sv -join [string][char]10)',
@@ -3395,7 +3395,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
     'fx-varunset': [
       'function fx-varunset($n) {',
       '  $n = [string]$n',
-      "  [Environment]::SetEnvironmentVariable($n, $null, 'Process')",
+      '  ' + removeProcessEnv('$n'),
       "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  fx-arrdrop $n',
@@ -3412,20 +3412,14 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       'function fx-varrestore($rec) {',
       "  $n = [string]$rec['n']",
       "  $p = 'Env:\\' + $n",
-      // Provider removal has thrown PSInvalidOperationException (NonInteractive
-      // prompt) on PS7 resident hosts even with -Confirm:$false (#297); the
-      // .NET process-scope API removes without touching ShouldProcess.
       "  if ($rec['has']) { Set-Item -LiteralPath $p -Value ([string]$rec['val']) -Confirm:$false }",
-      "  else { [Environment]::SetEnvironmentVariable($n, $null, 'Process') }",
+      '  else { ' + removeProcessEnv('$n') + ' }',
       "  if ($rec['exp']) {",
       "    $env:FAUXNIX_SETVARS = ((@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  } else {',
       "    $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) -join ';')",
       '  }',
-      // A name that was unset before the local must read unset after the
-      // restore: mark it so fx-scalar0's first check short-circuits and the
-      // PS7 Env: provider's stale view of the .NET removal cannot
-      // resurrect it as set-but-empty (#297 follow-up).
+      // Preserve the shell's unset marker independently of process state.
       "  if ($rec['uns'] -or (-not $rec['has'])) {",
       "    $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $n }) + $n) -join ';')",
       '  } else {',
@@ -3468,7 +3462,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '    $rest = $stack.Substring($nl + 1)',
       '  }',
       "  if ($rest -eq '') {",
-      "    [Environment]::SetEnvironmentVariable('FAUXNIX_POS_STACK', $null, 'Process')",
+      '    ' + removeProcessEnv("'FAUXNIX_POS_STACK'"),
       '  } else {',
       '    $env:FAUXNIX_POS_STACK = $rest',
       '  }',
@@ -3745,7 +3739,7 @@ while ($true) {
         $fx_en = [string]$fx_p.Name
         $fx_ev = [string]$fx_p.Value
         if ($fx_ev -eq '') {
-          [Environment]::SetEnvironmentVariable($fx_en, $null, 'Process')
+          ${removeProcessEnv('$fx_en')}
         } else {
           Set-Item -LiteralPath ('Env:\\' + $fx_en) -Value $fx_ev -Confirm:$false
         }
