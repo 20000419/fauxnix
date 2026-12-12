@@ -8,6 +8,7 @@ import {
   translateSimple,
   wrapTempEnv,
   encodeSetValExpr,
+  removeProcessEnv,
   escapeDq,
   translateCmdSub,
   normalizeLiteralPath,
@@ -265,7 +266,7 @@ const unset: Handler = (args) => {
     '$fx_ns = ' + textArgs(names),
     'foreach ($fx_n in $fx_ns) {',
     "  if ($fx_n -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { [Console]::Error.WriteLine(\"bash: unset: '\" + $fx_n + \"': not a valid identifier\"); $script:fx_exit = 1; continue }",
-    "  [Environment]::SetEnvironmentVariable($fx_n, $null, 'Process')",
+    '  ' + removeProcessEnv('$fx_n'),
     "  $env:FAUXNIX_SETVARS = (@($env:FAUXNIX_SETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) -join ';')",
     "  $env:FAUXNIX_UNSETVARS = ((@($env:FAUXNIX_UNSETVARS -split ';' | Where-Object { $_ -ne '' -and $_ -cne $fx_n }) + $fx_n) -join ';')",
     '  ' + emitSetValDelRuntime('$fx_n'),
@@ -2869,7 +2870,7 @@ const alias: Handler = (args) => {
 const set: Handler = (args) => {
   if (args.length > 0 && wordToString(args[0]) === '--') {
     return [
-      '$fx_pv = [object[]](' + argListExpr(args.slice(1)) + ')',
+      '$fx_pv = [object[]](' + argListExpr(args.slice(1), exprOfWord, 'positionals') + ')',
       'fx-posset $fx_pv',
     ].join('\n');
   }

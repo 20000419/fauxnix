@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +31,74 @@ function run(args: string[], env: NodeJS.ProcessEnv = process.env) {
     windowsHide: true,
   });
 }
+
+describe('fetch-stub provenance policy (#317, offline)', () => {
+  const fixture = new URL('./fixtures/fetch-stub-release.mjs', import.meta.url).href;
+
+  it.each([
+    { mode: 'strict', gh: 'ok', success: true },
+    { mode: 'strict', gh: 'unverified', success: false },
+    { mode: 'strict', gh: 'missing', success: false },
+    { mode: 'strict', gh: 'checksum mismatch', success: false },
+    { mode: 'compat', gh: 'unverified', success: true },
+  ])('$mode: $gh', ({ mode, gh, success }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'fauxnix-provenance-'));
+    try {
+      const out = join(dir, 'cached.exe');
+      const receipt = join(dir, 'verification.json');
+      const strict = mode === 'strict';
+      const repo = 'example/fauxnix';
+      writeFileSync(out, 'previous');
+      writeRelease(dir, { 'bash-x64.exe': x64 }, gh === 'checksum mismatch'
+        ? goodSums().replace(sha256(x64), sha256(arm64)) : goodSums());
+      const result = spawnSync(process.execPath, [
+        '--import', fixture, script, '--repo', repo, '--arch', 'x64', '--out', out,
+        ...(strict ? ['--require-attestation'] : []),
+      ], {
+        cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+        env: { ...process.env, GH_TOKEN: '', GITHUB_TOKEN: '', FAUXNIX_TEST_GH: gh },
+      });
+      expect(result.status, result.stderr).toBe(success ? 0 : 1);
+      expect(result.stdout.trim()).toBe(success ? `FAUXNIX_FACADE_STUB=${out}` : '');
+      expect(readFileSync(out, 'utf8')).toBe(success ? x64.toString() : 'previous');
+      expect(readdirSync(dir).filter(name => name.startsWith('.fauxnix-stub-'))).toEqual([]);
+      if (gh === 'checksum mismatch') {
+        expect(result.stderr).toMatch(/checksum mismatch/);
+        expect(existsSync(receipt)).toBe(false);
+        return;
+      }
+      const call = JSON.parse(readFileSync(receipt, 'utf8'));
+      expect(call).toMatchObject({ command: 'gh', staged: x64.toString(), previous: 'previous' });
+      expect(call.args).toEqual([
+        'attestation', 'verify', expect.any(String), '--repo', repo,
+        ...(strict ? ['--signer-workflow', `${repo}/.github/workflows/stub.yml`] : []),
+      ]);
+      if (!success) {
+        expect(result.stderr).toMatch(/attestation NOT verified.*refusing to cache stub/);
+        expect(result.stderr).not.toMatch(/proceeding checksum-only/);
+      }
+      if (!strict) expect(result.stderr).toMatch(/proceeding checksum-only/);
+      if (gh === 'ok') expect(result.stderr).toContain(`attestation verified against ${repo}/.github/workflows/stub.yml`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses --require-attestation with a checksum-only fixture', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fauxnix-provenance-'));
+    try {
+      writeRelease(dir, { 'bash-x64.exe': x64 }, goodSums());
+      const out = join(dir, 'cached.exe');
+      const result = run(['--fixture', dir, '--out', out, '--arch', 'x64', '--require-attestation']);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toMatch(/--require-attestation cannot be used with --fixture/);
+      expect(result.stdout).toBe('');
+      expect(existsSync(out)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('fetch-stub release fixture (no network)', () => {
   it('verifies bash-x64.exe and prints FAUXNIX_FACADE_STUB', () => {
