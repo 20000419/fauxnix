@@ -2231,6 +2231,9 @@ describe('MCP structured results (#129)', () => {
   it('session status reports positional count from FAUXNIX_POS', () => {
     expect(positionalCountFromEnv({})).toBe(0);
     expect(positionalCountFromEnv({ FAUXNIX_POS: '' })).toBe(0);
+    expect(positionalCountFromEnv({ FAUXNIX_POS: '\\e' })).toBe(1);
+    expect(positionalCountFromEnv({ FAUXNIX_POS: '\\e\x1e\\e' })).toBe(2);
+    expect(positionalCountFromEnv({ FAUXNIX_POS: 'a\\sb' })).toBe(1);
     expect(positionalCountFromEnv({ FAUXNIX_POS: 'a' })).toBe(1);
     expect(positionalCountFromEnv({ FAUXNIX_POS: 'a\x1eb' })).toBe(2);
     const base = formatSessionStatus({ cwd: null, env: {}, id: 'abcd1234' });

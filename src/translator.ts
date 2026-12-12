@@ -834,13 +834,26 @@ function splatLoadCall(name: string, slice?: { offset: string; length?: string }
 }
 
 /** PS expression of a string[]: `@` words splat, others stay one element. */
-export function argListExpr(words: Word[], fn: (w: Word) => string = exprOfWord): string {
+export function argListExpr(
+  words: Word[],
+  fn: (w: Word) => string = exprOfWord,
+  context?: 'positionals',
+): string {
   if (words.length === 0) return '@()';
   return (
     '(' +
     words
       .map((w) => {
         const s = splatSpec(w);
+        // #315: an unquoted expansion can disappear; a quoted empty word
+        // must reach fx-posset. Filter each word before concatenating argv.
+        if (
+          (context === 'positionals' || s?.name === '@' || s?.name === '*') &&
+          w.every((p) => p.kind === 'Var' || p.kind === 'CmdSub')
+        ) {
+          const value = s ? splatLoadCall(s.name, s.slice) : fn(w);
+          return '@(' + value + ' | Where-Object { -not [string]::IsNullOrEmpty([string]$_) })';
+        }
         if (!s) return '@(' + fn(w) + ')';
         if (!s.prefix && !s.suffix) return '@(' + splatLoadCall(s.name, s.slice) + ')';
         return (
@@ -1157,7 +1170,7 @@ export function translateSimple(
           '); $script:fx_exit = 1 } else { fx-fncall $global:fx_fnmap[$fx_dn] $fx_na }'
         : 'fx-fncall $global:fx_fnmap[$fx_dn] $fx_na';
       body = [
-        '$fx_na = [object[]](' + argListExpr(cmd.args) + ')',
+        '$fx_na = [object[]](' + argListExpr(cmd.args, exprOfWord, 'positionals') + ')',
         '$fx_dn = [string](' + nameExpr + ')',
         'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey($fx_dn)) {',
         '  ' + fnCall,
@@ -2029,7 +2042,8 @@ function bashFnPsName(name: string): string {
  */
 function wrapFunctionDispatch(nameLit: string, args: Word[], inner: string, hasStdin: boolean): string {
   const psName = bashFnPsName(nameLit);
-  const call = 'fx-fncall ' + psStr(psName) + ' ([object[]](' + argListExpr(args) + '))';
+  const argv = argListExpr(args, exprOfWord, 'positionals');
+  const call = 'fx-fncall ' + psStr(psName) + ' ([object[]](' + argv + '))';
   const guard =
     'if ($null -ne $global:fx_fnmap -and $global:fx_fnmap.ContainsKey(' + psStr(nameLit) + ')) {\n';
   const fnBranch = hasStdin
@@ -2777,7 +2791,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '}',
     ],
     'fx-svdec': [
-      'function fx-svdec($s) {',
+      'function fx-svdec($s, $positional = $false) {',
       '  $s = [string]$s',
       '  $sb = New-Object System.Text.StringBuilder',
       '  $i = 0',
@@ -2787,6 +2801,7 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '      $n2 = $s[$i + 1]',
       '      if ($n2 -eq [char]110) { [void]$sb.Append([char]10); $i += 2; continue }',
       '      if ($n2 -eq [char]114) { [void]$sb.Append([char]13); $i += 2; continue }',
+      '      if ($positional -and $n2 -eq [char]115) { [void]$sb.Append([char]30); $i += 2; continue }',
       '      if ($n2 -eq [char]92) { [void]$sb.Append([char]92); $i += 2; continue }',
       '    }',
       '    [void]$sb.Append($c)',
@@ -2797,10 +2812,12 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
     ],
     'fx-posload': [
       'function fx-posload {',
-      '  if ($null -eq $env:FAUXNIX_POS -or [string]$env:FAUXNIX_POS -eq \'\') { return @() }',
-      '  $out = @()',
-      '  foreach ($el in @($env:FAUXNIX_POS -split [string][char]30)) { $out += ,(fx-svdec $el) }',
-      '  return $out',
+      '  if ([string]::IsNullOrEmpty($env:FAUXNIX_POS)) { return @() }',
+      '  foreach ($el in $env:FAUXNIX_POS.Split([char]30)) {',
+      '    if ($el.IndexOf([char]92) -lt 0) { $el }',
+      "    elseif ($el.Equals('\\e')) { '' }",
+      '    else { fx-svdec $el $true }',
+      '  }',
       '}',
     ],
     'fx-posset': [
@@ -2808,7 +2825,11 @@ export function wrapScript(body: string, opts: WrapScriptOptions = {}): string {
       '  if ($null -eq $vals) { $vals = @() }',
       '  $vals = @($vals)',
       '  if ($vals.Count -eq 0) { $env:FAUXNIX_POS = \'\'; return }',
-      '  $encs = @(); foreach ($v in $vals) { $encs += (fx-svenc $v) }',
+      // #315: fx-svenc doubles literal backslashes before we reserve \e and \s.
+      '  $encs = foreach ($v in $vals) {',
+      "    if ([string]::IsNullOrEmpty([string]$v)) { '\\e' }",
+      "    else { (fx-svenc $v).Replace([string][char]30, '\\s') }",
+      '  }',
       '  $env:FAUXNIX_POS = ($encs -join [string][char]30)',
       '}',
     ],
