@@ -12,12 +12,13 @@
 //
 // Offline dry run (no network) — a directory laid out like the release assets:
 //   node scripts/fetch-stub.mjs --fixture <dir> [--arch x64|arm64] [--out <path>]
-// A checksum mismatch exits non-zero, names the asset, and does not leave the dest.
+// A checksum mismatch exits non-zero, names the asset, and leaves the destination untouched.
 //
 // Live: node scripts/fetch-stub.mjs [--tag vX.Y.Z] [--repo owner/name] [--out <path>]
+// Add --require-attestation to require this repo's stub workflow before promotion.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 const DEFAULT_REPO = '20000419/fauxnix';
@@ -25,7 +26,8 @@ const DEFAULT_REPO = '20000419/fauxnix';
 function usage() {
   console.error(
     'Usage: node scripts/fetch-stub.mjs [--fixture <dir>] [--tag <tag>] [--arch x64|arm64]\n' +
-      '       [--out <path>] [--repo owner/name]',
+      '       [--out <path>] [--repo owner/name] [--require-attestation]\n' +
+      '       --require-attestation requires GitHub CLI and a live release (not --fixture).',
   );
 }
 
@@ -36,11 +38,16 @@ function parseArgs(argv) {
     tag: null,
     arch: null,
     repo: DEFAULT_REPO,
+    requireAttestation: false,
     help: false,
   };
   const needs = { '--fixture': 'fixture', '--out': 'out', '--tag': 'tag', '--arch': 'arch', '--repo': 'repo' };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === '--require-attestation') {
+      opts.requireAttestation = true;
+      continue;
+    }
     if (arg === '--help' || arg === '-h') {
       opts.help = true;
       continue;
@@ -100,7 +107,7 @@ function parseSums(text) {
   return map;
 }
 
-function commitVerified(dest, assetName, bytes, expectedHex) {
+function commitVerified(dest, assetName, bytes, expectedHex, opts) {
   const actual = createHash('sha256').update(bytes).digest('hex');
   if (actual !== expectedHex.toLowerCase()) {
     console.error(`fauxnix fetch-stub: checksum mismatch for ${assetName}`);
@@ -109,19 +116,20 @@ function commitVerified(dest, assetName, bytes, expectedHex) {
     process.exit(1);
   }
   mkdirSync(dirname(dest), { recursive: true });
-  const partial = `${dest}.partial`;
+  // Keep the previous cache entry available until all requested checks pass.
+  // A unique sibling directory keeps each concurrent fetch's cleanup local.
+  const stage = mkdtempSync(join(dirname(dest), '.fauxnix-stub-'));
+  const partial = join(stage, assetName);
   try {
-    writeFileSync(partial, bytes);
-    rmSync(dest, { force: true });
-    renameSync(partial, dest);
-    const onDisk = createHash('sha256').update(readFileSync(dest)).digest('hex');
+    writeFileSync(partial, bytes, { flag: 'wx' });
+    verifyAttestation(partial, opts);
+    const onDisk = createHash('sha256').update(readFileSync(partial)).digest('hex');
     if (onDisk !== actual) {
-      rmSync(dest, { force: true });
       throw new Error(`wrote ${assetName} but the on-disk sha256 does not match`);
     }
-  } catch (error) {
-    rmSync(partial, { force: true });
-    throw error;
+    renameSync(partial, dest);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 
@@ -189,41 +197,38 @@ if (opts.help) {
   usage();
   process.exit(0);
 }
+if (opts.requireAttestation && opts.fixture) {
+  console.error('fauxnix fetch-stub: --require-attestation cannot be used with --fixture');
+  process.exit(2);
+}
 const arch = stubArch(opts.arch);
 const repo = repoName(opts.repo);
 const assetName = `bash-${arch}.exe`;
 const dest = resolve(opts.out || defaultOut(arch, process.env));
 
 /**
- * Provenance verification (#242 decision A): `gh attestation verify` proves
- * the downloaded binary was built by the repository's stub workflow. This
- * anchors authenticity to the GitHub identity without a purchased code
- * signing certificate. Soft requirement: no gh CLI, an unauthenticated gh
- * without public-repo attestation read access, or --fixture mode degrade to
- * checksum-only with a loud notice — never a silent skip.
+ * Preserve #242's best-effort repository check by default. Strict mode also
+ * requires the signer workflow; neither mode pins the build to a release tag.
  */
-function verifyAttestation(file, repo, isFixture) {
-  if (isFixture) {
+function verifyAttestation(file, { repo, fixture, requireAttestation }) {
+  if (fixture) {
     console.error('fauxnix fetch-stub: fixture mode — attestation verification skipped (checksum-only)');
     return;
   }
-  const probe = spawnSync('gh', ['--version'], { windowsHide: true, encoding: 'utf8' });
-  if (probe.error || probe.status !== 0) {
-    console.error('fauxnix fetch-stub: gh CLI not found — attestation NOT verified (checksum-only)');
+  const workflow = `${repo}/.github/workflows/stub.yml`;
+  const args = ['attestation', 'verify', file, '--repo', repo];
+  if (requireAttestation) args.push('--signer-workflow', workflow);
+  const res = spawnSync('gh', args, {
+    windowsHide: true, encoding: 'utf8', timeout: requireAttestation ? 60_000 : undefined,
+  });
+  if (!res.error && res.status === 0) {
+    console.error(`fauxnix fetch-stub: attestation verified against ${requireAttestation ? workflow : repo}`);
     return;
   }
-  const res = spawnSync(
-    'gh',
-    ['attestation', 'verify', file, '--repo', repo],
-    { windowsHide: true, encoding: 'utf8' },
-  );
-  if (res.status === 0) {
-    console.error(`fauxnix fetch-stub: attestation verified against ${repo} (built by its CI)`);
-    return;
-  }
-  const detail = (res.stderr || res.stdout || '').trim().split(/\r?\n/)[0];
-  console.error(`fauxnix fetch-stub: attestation verification unavailable — ${detail || 'no attestations for this file'}`);
-  console.error('fauxnix fetch-stub: proceeding checksum-only; binaries predate attestations or gh lacks access');
+  const detail = res.error?.message || (res.stderr || res.stdout || '').trim().split(/\r?\n/)[0];
+  const failure = `attestation NOT verified: ${detail || 'gh attestation verify failed'}`;
+  if (requireAttestation) throw new Error(`${failure}; refusing to cache stub`);
+  console.error(`fauxnix fetch-stub: ${failure}; proceeding checksum-only`);
 }
 
 try {
@@ -233,10 +238,9 @@ try {
   const sums = parseSums(loaded.sums);
   const expected = sums.get(assetName);
   if (!expected) throw new Error(`SHA256SUMS has no entry for ${assetName}`);
-  commitVerified(dest, assetName, loaded.bytes, expected);
-  verifyAttestation(dest, repo, !!opts.fixture);
+  commitVerified(dest, assetName, loaded.bytes, expected, opts);
   console.log(`FAUXNIX_FACADE_STUB=${dest}`);
-  console.error(`fauxnix fetch-stub: verified ${assetName} from ${loaded.label}`);
+  console.error(`fauxnix fetch-stub: SHA256 verified ${assetName} from ${loaded.label}`);
   console.error(`fauxnix fetch-stub: sha256 ${expected}`);
   console.error(
     'fauxnix fetch-stub: install --claude-shell uses FAUXNIX_FACADE_STUB, or this cache path when the variable is unset',
