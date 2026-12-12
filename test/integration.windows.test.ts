@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { parseCommand } from '../src/parser.js';
 import { translateCommandList } from '../src/translator.js';
 import { FauxnixSession } from '../src/executor.js';
+import { positionalCountFromEnv } from '../src/mcp.js';
 import { resolvePowerShell } from '../src/powershell.js';
 import { PowerShellHost } from '../src/ps-host.js';
 import '../src/commands/install-all.js';
@@ -1529,6 +1530,14 @@ describe.skipIf(!hasPs)(`integration (real ${selectedPowerShell.executable})`, {
   });
 
   it('env value forms work and option scanning stops before assignment-command argv', { timeout: 120_000 }, async () => {
+    // The shell can hide a name in its own bookkeeping without removing it
+    // from native children. An explicitly empty value is still set (#319).
+    expect((await run('export FX_C5=; [[ -v FX_C5 ]]')).exitCode).toBe(0);
+    const hidden = await run('env -u FX_C5 node -p "typeof process.env.FX_C5"');
+    expect(hidden.exitCode, hidden.stderr).toBe(0);
+    expect(hidden.stdout.trim()).toBe('undefined');
+    expect((await run('[[ -v FX_C5 ]]')).exitCode).toBe(0);
+
     for (const form of ['-u', '-uFX_C5', '-u=FX_C5', '--unset=FX_C5']) {
       const command = form === '-u' ? 'env -u FX_C5 printenv FX_C5' : 'env ' + form + ' printenv FX_C5';
       const r = await run('export FX_C5=value; ' + command);
@@ -1620,6 +1629,37 @@ describe.skipIf(!hasPs)(`integration (real ${selectedPowerShell.executable})`, {
     expect((await run('echo "$@"')).stdout.trim()).toBe('');
     expect((await run('shift')).exitCode).toBe(1);
     expect((await run('echo $0')).stdout.trim()).toBe('fauxnix');
+
+    // #315: the session and its MCP status must distinguish one empty word from none.
+    const ok = { exitCode: 0, stderr: '' };
+    expect(await run('set -- ""')).toMatchObject({ ...ok, stdout: '' });
+    expect(positionalCountFromEnv(session.env)).toBe(1);
+    expect(await run('echo "$#:<$1>"')).toMatchObject({ ...ok, stdout: '1:<>\n' });
+    expect(await run('shift')).toMatchObject({ ...ok, stdout: '' });
+    expect(positionalCountFromEnv(session.env)).toBe(0);
+    expect(await run('echo $#')).toMatchObject({ ...ok, stdout: '0\n' });
+    expect((await run('shift')).exitCode).toBe(1);
+
+    const cases = [
+      ['set -- "" ""; echo $#', '2\n'],
+      ['set -- x ""; shift; echo $#', '1\n'],
+      ['set -- ""; set -- "$@" more; echo "$#:<$1>:<$2>"', '2:<>:<more>\n'],
+      ['set -- ""; set -- $@ more; echo "$#:<$1>"', '1:<more>\n'],
+      ['set -- ""; for p in "$@"; do echo "[$p]"; done', '[]\n'],
+      [
+        'set -- ""; pos_outer() { pos_inner ""; echo "o:$#"; }; pos_inner() { echo "i:$#"; }; pos_outer; echo "s:$#"',
+        'i:1\no:0\ns:1\n',
+      ],
+      [
+        'set -- ""; pos_n() { echo "$#"; }; POS_FN=pos_n; $POS_FN $1; pos_n "$1"; unset POS_FN',
+        '0\n1\n',
+      ],
+      ["set -- '\\e' '\\s' 'a\x1eb'; echo \"$#:<$1>:<$2>:<$3>\"", '3:<\\e>:<\\s>:<a\x1eb>\n'],
+    ] as const;
+    for (const [command, stdout] of cases) {
+      expect(await run(command), command).toMatchObject({ ...ok, stdout });
+    }
+    expect((await run('set --')).exitCode).toBe(0);
   });
 
   it('env -i fails loudly instead of keeping inherited secrets', async () => {
