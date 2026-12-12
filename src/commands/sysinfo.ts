@@ -2869,7 +2869,7 @@ const alias: Handler = (args) => {
 const set: Handler = (args) => {
   if (args.length > 0 && wordToString(args[0]) === '--') {
     return [
-      '$fx_pv = [object[]](' + argListExpr(args.slice(1)) + ')',
+      '$fx_pv = [object[]](' + argListExpr(args.slice(1), exprOfWord, 'positionals') + ')',
       'fx-posset $fx_pv',
     ].join('\n');
   }
