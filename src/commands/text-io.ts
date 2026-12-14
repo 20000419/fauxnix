@@ -448,6 +448,26 @@ const cat: Handler = (args, ctx) => {
 /* head                                                                */
 /* ------------------------------------------------------------------ */
 
+// #323: the full decoder may select GBK based on bytes far beyond the
+// preview. Latin-1 maps bytes 1:1 for the probe; return only complete
+// ASCII lines, where both decoders agree. A short read may just fall back.
+const PS_HEADREAD_FN = [
+  'function fx-headread($p, $n) {',
+  '  if ([IO.FileInfo]::new($p).Length -gt 16384) {',
+  '    $buf = [byte[]]::new(16384)',
+  '    $file = [IO.File]::OpenRead($p)',
+  '    try { $got = $file.Read($buf, 0, $buf.Length) } finally { $file.Dispose() }',
+  '    $probe = [Text.Encoding]::GetEncoding(28591).GetString($buf, 0, $got)',
+  "    $parts = $probe -split '\\r\\n?|\\n', ($n + 1)",
+  '    if ($parts.Count -gt $n) {',
+  '      $prefix = [string]::Join([string][char]10, [string[]]$parts, 0, $n)',
+  "      if (-not [regex]::IsMatch($prefix, '[^\\x00-\\x7f]')) { return $prefix + [char]10 }",
+  '    }',
+  '  }',
+  '  return (fx-read $p)',
+  '}',
+].join('\n');
+
 const head: Handler = (args, ctx) => {
   // option scan (legacy `head -N` supported; -n/-c take values, incl. negative)
   let nLines: string | null = null;
@@ -600,11 +620,18 @@ const head: Handler = (args, ctx) => {
       'fx-write $fx_out.ToString() $fx_term',
     );
   } else {
+    const preview =
+      !dropLast &&
+      Number(countLit) > 0 &&
+      Number(countLit) <= 128 &&
+      operandWords.some((w) => wordToString(w) !== '-');
+    if (preview) lines.push(PS_HEADREAD_FN);
+    const read = preview ? 'fx-headread $fx_g $fx_count' : 'fx-read $fx_g';
     lines.push(
       'for ($fx_k = 0; $fx_k -lt $fx_srcs.Count; $fx_k++) {',
       '  $fx_g = $fx_srcs[$fx_k]',
       "  if ($fx_g -eq '-') { $fx_ls = @($fx_in); $fx_disp = 'standard input' }",
-      '  else { $fx_ls = @(fx-splitlines (fx-read $fx_g)); $fx_disp = $fx_names[$fx_k] }',
+      '  else { $fx_ls = @(fx-splitlines (' + read + ')); $fx_disp = $fx_names[$fx_k] }',
       '  $fx_lim = $fx_ls.Count',
       '  if ($fx_count -lt 0) { $fx_lim = $fx_ls.Count + $fx_count }',
       '  elseif ($fx_dropLast) { $fx_lim = $fx_ls.Count }',

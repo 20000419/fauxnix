@@ -19,6 +19,7 @@ assert.ok(Number.isInteger(rounds) && rounds >= 3 && rounds <= 100);
 assert.ok(Number.isInteger(envCount) && envCount >= 0 && envCount <= 1000);
 const median=v=>[...v].sort((a,b)=>a-b)[Math.floor(v.length/2)];
 const environments={};
+const previewRow='NEEDLE '+'x'.repeat(120)+'\n'; // 128 ASCII bytes
 async function prepare(name,repo){
   const {FauxnixSession}=await import(pathToFileURL(join(repo,'dist/executor.js')));
   const {parseCommand}=await import(pathToFileURL(join(repo,'dist/parser.js')));
@@ -26,6 +27,8 @@ async function prepare(name,repo){
   await import(pathToFileURL(join(repo,'dist/commands/install-all.js')));
   const session=new FauxnixSession();
   const directory=join(root,name);mkdirSync(directory);mkdirSync(join(directory,'src','lib'),{recursive:true});mkdirSync(join(directory,'data'));
+  writeFileSync(join(directory,'small.txt'),previewRow.repeat(32)); // 4 KiB
+  writeFileSync(join(directory,'large.txt'),previewRow.repeat(65536)); // 8 MiB
   for(let i=0;i<envCount;i++)session.env['FX_BENCH_'+i]='value-'+i;
   await session.prewarm();
   const compile=s=>translateCommandList(parseCommand(s));
@@ -33,6 +36,8 @@ async function prepare(name,repo){
   environments[name]={session,directory,compile};
 }
 const workloads={
+  head_small:'head -n 10 small.txt',
+  head_large:'head -n 10 large.txt',
   read_report:Array.from({length:32},(_,i)=>`printf 'line${i}\\n'`).join('; '),
   state_updates:Array.from({length:16},(_,i)=>`FX_VAR=${i}; printf "$FX_VAR"`).join('; '),
   rename:"sed -i 's/oldName/newName/g' src/a.ts src/b.ts && printf 'src/a.ts\\nsrc/b.ts\\n' > result6.txt",
@@ -57,6 +62,10 @@ try{
         const result=await session.run(plans,{cwd:directory});
         const elapsed=performance.now()-started;
         assert.equal(result.exitCode,0);
+        if(workload==='head_small'||workload==='head_large'){
+          assert.equal(result.stderr,'');
+          assert.equal(result.stdout,previewRow.repeat(10));
+        }
         answers[name]=result.stdout;
         if(workload==='rename'){
           assert.equal(readFileSync(join(directory,'src/a.ts'),'utf8'),'var newName = 1;\nvar otherVar = 2;\n');

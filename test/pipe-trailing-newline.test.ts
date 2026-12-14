@@ -21,6 +21,19 @@ describe('pipeline trailing newline and native stdin BOM (#271)', () => {
     expect(body).toContain('$fx_in_nl = $fx_raw1.EndsWith([string][char]10)');
     expect(body).toContain('if ($fx_endnl) { [void]$fx_chunk.Append([string][char]10) }');
     expect(body).toContain('fx-write ($fx_chunk.ToString()) $fx_term');
+
+    // #323: preview only a bounded number of complete file lines, never stdin.
+    for (const command of ['head file', 'head -n 128 file']) {
+      const preview = bodyOf(command);
+      expect(preview, command).toContain('$buf = [byte[]]::new(16384)');
+      expect(preview, command).toContain('$file.Read($buf, 0, $buf.Length)');
+      expect(preview, command).toContain('finally { $file.Dispose() }');
+      expect(preview, command).toContain('return (fx-read $p)');
+    }
+    for (const command of ['head', 'head -1 -', 'head -c 1 file', 'head -n -1 file',
+      'head -n 0 file', 'head -n -0 file', 'head -n 129 file']) {
+      expect(bodyOf(command), command).not.toContain('fx-headread');
+    }
   });
 
   it('native stdin is the raw payload encoded without a UTF-8 BOM', () => {

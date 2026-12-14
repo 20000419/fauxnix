@@ -31,8 +31,30 @@ describe.skipIf(!runnable)('text and system command regression execution', { tim
     if (directory) rmSync(directory, { recursive: true, force: true });
   });
 
+  it('head limits short file previews and falls back for incomplete or non-ASCII prefixes (#323)', async () => {
+    const run = (command: string) =>
+      session.run(translateCommandList(parseCommand(command)), { cwd: directory });
+    writeFileSync(join(directory, 'long'), 'x'.repeat(16385) + '\nend');
+    writeFileSync(join(directory, 'large'), 'a\r\nb\r\n'.repeat(4096));
+    writeFileSync(join(directory, 'boundary'), 'x'.repeat(16383) + '\r\nnext\n');
+    // C3 A9 is valid UTF-8. The final GBK bytes beyond the probe select
+    // the full-file decoder, which must interpret the first line too.
+    writeFileSync(join(directory, 'mixed'), Buffer.concat([
+      Buffer.from([0xc3, 0xa9, 10]), Buffer.alloc(17000, 97), Buffer.from([0xd6, 0xd0]),
+    ]));
+    const cases = [
+      ['head -qn2 lines.txt', 'a\nb\n'],
+      ['head -2 large', 'a\nb\n'],
+      ['head -1 boundary', 'x'.repeat(16383) + '\n'],
+      ['head -1 long', 'x'.repeat(16385) + '\n'],
+      ['head -1 mixed', '茅\n'],
+    ] as const;
+    for (const [command, stdout] of cases) {
+      expect(await run(command), command).toMatchObject({ exitCode: 0, stderr: '', stdout });
+    }
+  });
+
   it.each([
-    ['head -qn2 lines.txt', 'a\nb\n'],
     ['head -vn 2 lines.txt', '==> lines.txt <==\na\nb\n'],
     ['head -qc-2 lines.txt', 'a\nb\n'],
     ['head -c1 -n2 lines.txt', 'a\nb\n'],
