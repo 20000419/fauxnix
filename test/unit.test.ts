@@ -893,6 +893,7 @@ describe('translator', () => {
     const scripts = [
       hostBootstrapScript(),
       translateCommandList(parse('FOO=bar echo x'))[0].script,
+      translateCommandList(parse('env -u FOO echo x'))[0].body,
       translateCommandList(parse('unset FOO'))[0].body,
       translateCommandList(parse('for i in a b; do echo $i; done'))[0].body,
     ];
@@ -900,9 +901,13 @@ describe('translator', () => {
       // Removals go through the .NET process API (no ShouldProcess at all —
       // PS7's provider has prompted on resident hosts even with
       // -Confirm:$false); every provider write that remains is Confirmed.
-      const netRemovals = script.match(/\[Environment\]::SetEnvironmentVariable\([^)]*, \$null, 'Process'\)/g) ?? [];
+      const netRemovals = script.match(/\[Environment\]::SetEnvironmentVariable\([^)]+\)/g) ?? [];
       const hits = script.match(envMutation) ?? [];
       expect(netRemovals.length + hits.length).toBeGreaterThan(0);
+      for (const removal of netRemovals) {
+        // $null binds as an empty string, not a deletion on .NET 9+ (#319).
+        expect(removal).toContain(", [NullString]::Value, 'Process')");
+      }
       for (const hit of hits) {
         expect(hit).toContain('-Confirm:$false');
       }
@@ -1205,7 +1210,7 @@ describe('translator', () => {
     const leak = translateCommandList(parse('FOO=bar echo x'))[0].script;
     expect(leak).toContain('try {');
     expect(leak).toContain('finally {');
-    expect(leak).toMatch(/\[Environment\]::SetEnvironmentVariable\('FOO', \$null, 'Process'\)/);
+    expect(leak).toContain("[Environment]::SetEnvironmentVariable('FOO', [NullString]::Value, 'Process')");
     const both = translateCommandList(parse('A=1 B=$A echo x'))[0].script;
     const evalB = both.indexOf('$env:A');
     const applyA = both.indexOf('$env:A =');

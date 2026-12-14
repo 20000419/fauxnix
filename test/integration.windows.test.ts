@@ -1529,6 +1529,14 @@ describe.skipIf(!hasPs)(`integration (real ${selectedPowerShell.executable})`, {
   });
 
   it('env value forms work and option scanning stops before assignment-command argv', { timeout: 120_000 }, async () => {
+    // The shell can hide a name in its own bookkeeping without removing it
+    // from native children. An explicitly empty value is still set (#319).
+    expect((await run('export FX_C5=; [[ -v FX_C5 ]]')).exitCode).toBe(0);
+    const hidden = await run('env -u FX_C5 node -p "typeof process.env.FX_C5"');
+    expect(hidden.exitCode, hidden.stderr).toBe(0);
+    expect(hidden.stdout.trim()).toBe('undefined');
+    expect((await run('[[ -v FX_C5 ]]')).exitCode).toBe(0);
+
     for (const form of ['-u', '-uFX_C5', '-u=FX_C5', '--unset=FX_C5']) {
       const command = form === '-u' ? 'env -u FX_C5 printenv FX_C5' : 'env ' + form + ' printenv FX_C5';
       const r = await run('export FX_C5=value; ' + command);
